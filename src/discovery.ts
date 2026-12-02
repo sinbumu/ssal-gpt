@@ -4,6 +4,9 @@ import { canonicalUrl, type Job } from './store.js';
 import { searchUrl } from './evidence.js';
 import { discoveryQuery } from './discovery-start.js';
 
+import { discoveryPageKey, discoveryHistory } from './discovery-history.js';
+export { discoveryPageKey } from './discovery-history.js';
+
 type Engine = 'naver' | 'google';
 type DiscoveryLink = { url: string; label: string; source: string; context?: string };
 export const DEFAULT_DISCOVERY_SWITCHES = 6;
@@ -23,7 +26,7 @@ export type DiscoveryState = {
   replans?: number;
   needsFreshSearch?: boolean;
   rejectedSinceSearch?: number;
-  filteredLinks?: { url: string; reason: string }[];
+  filteredLinks?: { url: string; reason: string; entryHistory?: true }[];
   redirects?: { requested: string; resolved: string }[];
   contextSize?: { samples: number; originalChars: number; submittedChars: number };
   reusedRejections?: { fromJob: string; url: string }[];
@@ -52,43 +55,6 @@ export function discoverySwitchLimit(job: Job) {
   return Number.isInteger(value) && value! >= 1 && value! <= 100
     ? value!
     : DEFAULT_DISCOVERY_SWITCHES;
-}
-// Navigation wrappers and tracking parameters are not new source material.
-export function discoveryPageKey(raw: string) {
-  const u = new URL(raw);
-  // The visible event's participation link carries the same detail ID. Only
-  // this exact directory route is an alias; lists, other links and IDs are not.
-  if (
-    /^(www\.)?suto\.co\.kr$/.test(u.hostname) &&
-    u.pathname === '/bbs/link.php' &&
-    u.searchParams.get('bo_table') === 'cpevent' &&
-    /^\d+$/.test(u.searchParams.get('wr_id') || '') &&
-    u.searchParams.get('no') === '1' &&
-    ['bo_table', 'wr_id', 'no'].every((k) => u.searchParams.getAll(k).length === 1) &&
-    [...u.searchParams.keys()].every(
-      (k) => ['bo_table', 'wr_id', 'no'].includes(k) || /^utm_/.test(k),
-    )
-  )
-    return `https://www.suto.co.kr/cpevent/${u.searchParams.get('wr_id')}`;
-  if (/^(www\.)?suto\.co\.kr$/.test(u.hostname)) u.hostname = 'www.suto.co.kr';
-  if (u.hostname === 'blog.naver.com' && u.pathname === '/PostView.naver') {
-    const blog = u.searchParams.get('blogId'),
-      post = u.searchParams.get('logNo');
-    if (blog && post)
-      return `https://blog.naver.com/${encodeURIComponent(blog)}/${encodeURIComponent(post)}`;
-  }
-  // Carousel position changes the view, not which Instagram event was rejected.
-  if (
-    /^(www\.)?instagram\.com$/.test(u.hostname) &&
-    /^\/(?:[\w.]+\/)?(?:p|reels?)\/[\w-]+\/?$/.test(u.pathname)
-  ) {
-    u.pathname = u.pathname.replace('/reels/', '/reel/');
-    u.searchParams.delete('img_index');
-  }
-  if (/\/(sorry|challenge|checkpoint)(\/|$)/.test(u.pathname)) u.search = '';
-  for (const key of [...u.searchParams.keys()])
-    if (/^__cf_|^dtm_|^(?:csrfToken|csrf_token|_csrf)$/i.test(key)) u.searchParams.delete(key);
-  return canonicalUrl(u.toString());
 }
 function sourceFamily(raw: string) {
   const u = new URL(discoveryPageKey(raw));
@@ -126,6 +92,7 @@ export function noteSearch(job: Job, engine: Engine, query: string) {
 }
 export function excludedSource(job: Job, raw: string) {
   const s = discoveryState(job);
+  if (discoveryHistory(job)?.urlReason(raw)) return true;
   const aliases = new Set([discoveryPageKey(raw)]);
   // Follow observed redirect aliases in either direction; cycles stay bounded.
   for (let i = 0; i <= (s.redirects?.length || 0); i++) {
@@ -317,6 +284,7 @@ export function discoveryNeedsReplan(job: Job) {
   );
 }
 export function noteDiscoveryDestination(job: Job, requested: string, resolved: string) {
+  discoveryHistory(job)?.observeRedirect(requested, resolved);
   const s = discoveryState(job),
     from = discoveryPageKey(requested),
     to = discoveryPageKey(resolved);
@@ -381,7 +349,20 @@ export function observeDiscovery(job: Job, o: Observation) {
     )
       noteSearch(job, search.engine, search.query);
   }
+  const history = discoveryHistory(job);
+  if (s.filteredLinks)
+    s.filteredLinks = s.filteredLinks.filter(
+      (link) => !link.entryHistory || history?.urlReason(link.url),
+    );
   for (const e of o.elements) {
+    const known = e.href && history?.urlReason(e.href);
+    if (known && e.href) {
+      s.filteredLinks ??= [];
+      if (!s.filteredLinks.some((v) => v.url === e.href))
+        s.filteredLinks.push({ url: e.href, reason: known, entryHistory: true });
+      s.filteredLinks = s.filteredLinks.slice(-40);
+      continue;
+    }
     if (
       !e.href ||
       !readableLink(e.href, e.label + ' ' + (e.context || ''), o.url) ||

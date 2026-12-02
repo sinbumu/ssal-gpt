@@ -206,6 +206,17 @@ export function unattemptedEntry(job: Job | undefined) {
   );
 }
 
+export function campaignKeyFor(organizer: string, title: string) {
+  return createHash('sha256')
+    .update(
+      `${organizer}:${title}`
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/\s|[\p{P}]/gu, ''),
+    )
+    .digest('hex');
+}
+
 export function canonicalUrl(raw: string) {
   const url = new URL(raw);
   url.hash = '';
@@ -376,14 +387,7 @@ export class Store {
     context?: Pick<EventRecord, 'sourceEvidence' | 'entryChannel' | 'connectionProfile'>,
   ) {
     const entryKey = canonicalUrl(candidate.entryUrl);
-    const campaignKey = createHash('sha256')
-      .update(
-        `${candidate.organizer}:${candidate.title}`
-          .normalize('NFKC')
-          .toLowerCase()
-          .replace(/\s|[\p{P}]/gu, ''),
-      )
-      .digest('hex');
+    const campaignKey = campaignKeyFor(candidate.organizer, candidate.title);
     const existing = this.db
       .prepare('SELECT data FROM events WHERE entry_key=? OR campaign_key=? LIMIT 1')
       .get(entryKey, campaignKey);

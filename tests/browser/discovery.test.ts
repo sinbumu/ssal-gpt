@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createApp } from '../../src/server.js';
 import { Runner } from '../../src/runner.js';
+import { manageEntry } from '../../src/entry-lifecycle.js';
 import type { ModelClient, Step } from '../../src/model.js';
 import type { Job } from '../../src/store.js';
 import { searchUrl } from '../../src/evidence.js';
@@ -1079,4 +1080,143 @@ test('generic discovery rejects a model-selected shopping bridge before navigati
     assert.ok(visits.includes(event));
     assert.ok(result.discovery?.filteredLinks?.some((l) => l.url === product));
     assert.equal(result.maxSteps, 10);
+  }));
+
+for (const timing of ['before discovery', 'while deciding'] as const)
+  test(
+    'dashboard discovery bypasses a duplicate dropped ' + timing + ' and records the next event',
+    async () =>
+      fixture(async (app, visits) => {
+        const list = 'https://example.org/list',
+          old = 'https://example.org/event/old',
+          fresh = 'https://example.org/event/new';
+        const previous = {
+          title: '합성 지난 회차',
+          organizer: '합성 주최',
+          entryUrl: old,
+          deadline: null,
+          prize: '가상 경품',
+          winners: 1,
+          requirements: [],
+          blockers: [],
+          evidenceQuote: '가상 행사 원문',
+          evidenceKind: 'text' as const,
+          effortMinutes: 1,
+        };
+        const e = app.store.record(previous, list, 'old-job', 'old.png').event;
+        if (timing === 'before discovery') manageEntry(app.store, e, 'dropped');
+        await app.browser.context!.route('https://example.org/**', async (r) => {
+          const url = r.request().url();
+          visits.push(url);
+          await r.fulfill({
+            contentType: 'text/html; charset=utf-8',
+            body:
+              url === list
+                ? `<h1>행사 목록</h1><a href="${old}?utm_source=list">지난 회차 이벤트</a><a href="${fresh}">새 회차 이벤트</a>`
+                : '<h1>가상 행사 원문</h1>',
+          });
+        });
+        const j = job(list);
+        const runner = new Runner(
+          app.store,
+          app.browser,
+          model((ctx) => {
+            if (ctx.observation.url === list) {
+              if (timing === 'while deciding') {
+                const link = ctx.observation.elements.find((v: any) => v.href?.startsWith(old));
+                assert.ok(link);
+                manageEntry(app.store, e, 'dropped');
+                return { action: 'click', ref: link.ref };
+              }
+              assert.ok(
+                ctx.discovery.filteredLinks.some(
+                  (v: any) => v.url.startsWith(old) && v.reason.includes('드랍'),
+                ),
+              );
+              assert.ok(!ctx.observation.elements.some((v: any) => v.href?.startsWith(old)));
+              assert.ok(!ctx.discovery.freshLinks.some((v: any) => v.url.startsWith(old)));
+              return { action: 'navigate', url: old };
+            }
+            assert.equal(ctx.observation.url, fresh);
+            return {
+              action: 'record_event',
+              candidate: { ...previous, entryUrl: fresh, title: '합성 새 회차' },
+            };
+          }),
+          app.origin,
+        );
+        app.store.saveJob(j);
+        runner.start(j.id);
+        await runner.finished();
+        const result = app.store.job(j.id)!;
+        assert.equal(result.status, 'completed', result.note);
+        assert.deepEqual(visits, [list, fresh]);
+        assert.equal(app.store.events().filter((e) => e.jobId === j.id).length, 1);
+        assert.ok(result.history.some((h) => h.action === 'discovery_known_entry_skipped'));
+      }),
+  );
+
+test('an unseen redirect to a submitted event leaves before a model call on it; a saved alias is skipped on the next start', async () =>
+  fixture(async (app, visits) => {
+    const list = 'https://example.org/list',
+      wrapper = 'https://example.org/short/5',
+      past = 'https://example.org/event/5',
+      fresh = 'https://example.org/event/6';
+    const e = app.store.record(
+      {
+        title: '합성 행사',
+        organizer: '합성 주최',
+        entryUrl: past,
+        deadline: null,
+        prize: '가상 경품',
+        winners: 1,
+        requirements: [],
+        blockers: [],
+        evidenceQuote: '가상',
+        evidenceKind: 'text',
+        effortMinutes: 1,
+      },
+      past,
+      'old-job',
+      'old.png',
+    ).event;
+    app.store.claimSubmission(e.id, 'old-entry');
+    app.store.markSubmission(e.id, 'completed');
+    await app.browser.context!.route('https://example.org/**', async (r) => {
+      const url = r.request().url();
+      visits.push(url);
+      if (url === wrapper) return r.fulfill({ status: 302, headers: { location: past } });
+      await r.fulfill({
+        contentType: 'text/html; charset=utf-8',
+        body:
+          url === list
+            ? `<a href="${wrapper}">첫 이벤트</a><a href="${fresh}">다른 이벤트</a>`
+            : '<h1>가상 행사</h1>',
+      });
+    });
+    const observed: string[] = [];
+    const runner = new Runner(
+      app.store,
+      app.browser,
+      model((ctx) => {
+        observed.push(ctx.observation.url);
+        return ctx.observation.url === list
+          ? { action: 'navigate', url: wrapper }
+          : { action: 'done' };
+      }),
+      app.origin,
+    );
+    const j = job(list);
+    app.store.saveJob(j);
+    runner.start(j.id);
+    await runner.finished();
+    assert.deepEqual(observed, [list, fresh]);
+    assert.equal(app.store.job(j.id)!.status, 'completed');
+    const second = job(wrapper);
+    app.store.saveJob(second);
+    visits.length = 0;
+    runner.start(second.id);
+    await runner.finished();
+    assert.ok(!visits.includes(wrapper) && !visits.includes(past));
+    assert.equal(app.store.job(second.id)!.status, 'completed');
   }));

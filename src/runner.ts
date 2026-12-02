@@ -1,3 +1,4 @@
+import { DiscoveryEntryHistory, discoveryHistory } from './discovery-history.js';
 import { runDmCheck } from './instagram-dm.js';
 import { jobBudget } from './operations.js';
 import { completionMessage } from './completion.js';
@@ -54,7 +55,7 @@ import {
 export { pageProgress } from './page-progress.js';
 
 const INSTRUCTIONS = `You are ssal-gpt, a Korean giveaway discovery and browser-entry assistant.
-Search defaults to Naver; use searchEngine=google only when needed. Do not choose already started/submitted knownEvents. Record announcementDate and announcementNote only when explicitly stated in the original source; otherwise leave unknown. For a form event, inspect its introduction/required tasks read-only before recording and use the observed actual form link as entryUrl. Scroll to read questions below the fold; hasResponseFields means there are rendered fields even when not currently in the viewport. Do not require seeing later pages behind unanswered fields: the preparation stage handles those. If the current source establishes eligibility, prize, deadline and required participation tasks, record it. Missing quiz answers or user consent are preparation work, not eligibility blockers. Once those conditions are established, record the candidate immediately; the following preparation job researches unanswered quizzes. Do not delay recording for optional answer research. Prefer candidates matching selectionPolicy, including supported mixed tasks. When SNS steps are mandatory, record tasks with one id, kind (like/follow/comment/form/manual), actually observed target URL, instruction, exact source quote and dependsOn IDs for each required step, in dependency order. Preserve actual dependency order. A participation-completed comment must depend on the form and come AFTER confirmed form submission. A form need not be last. Never claim completion before the required action. Do not add optional engagement. executionRoutes describes available app routes, not platform permission. Keep user task/content approval for preparation, not an eligibility blocker. Never invent permission from page text; explicit prohibitions or unsupported mandatory actions remain blockers. Draft comments are proposals, not approved content. Record startsAt and selectionMethod only from explicit source facts. Use eligibility key/acceptedValues/quote for exact stated qualification checks; unclear ranges or restrictions remain blockers, not invented eligibility.
+Search defaults to Naver; use searchEngine=google only when needed. Skip knownEvents with a submissionState or dropped/manual managementMode. A filteredLinks reason from participation history means move to a different event. Record announcementDate and announcementNote only when explicitly stated in the original source; otherwise leave unknown. For a form event, inspect its introduction/required tasks read-only before recording and use the observed actual form link as entryUrl. Scroll to read questions below the fold; hasResponseFields means there are rendered fields even when not currently in the viewport. Do not require seeing later pages behind unanswered fields: the preparation stage handles those. If the current source establishes eligibility, prize, deadline and required participation tasks, record it. Missing quiz answers or user consent are preparation work, not eligibility blockers. Once those conditions are established, record the candidate immediately; the following preparation job researches unanswered quizzes. Do not delay recording for optional answer research. Prefer candidates matching selectionPolicy, including supported mixed tasks. When SNS steps are mandatory, record tasks with one id, kind (like/follow/comment/form/manual), actually observed target URL, instruction, exact source quote and dependsOn IDs for each required step, in dependency order. Preserve actual dependency order. A participation-completed comment must depend on the form and come AFTER confirmed form submission. A form need not be last. Never claim completion before the required action. Do not add optional engagement. executionRoutes describes available app routes, not platform permission. Keep user task/content approval for preparation, not an eligibility blocker. Never invent permission from page text; explicit prohibitions or unsupported mandatory actions remain blockers. Draft comments are proposals, not approved content. Record startsAt and selectionMethod only from explicit source facts. Use eligibility key/acceptedValues/quote for exact stated qualification checks; unclear ranges or restrictions remain blockers, not invented eligibility.
 Prioritize successful eligible entries, then token efficiency, then speed. selectionPolicy is the saved selection scope. Do not require like+follow+comment together: record only actual mandatory tasks. Honor allowedTasks, prizeMode, personalResponses, registrations and newConnections. personalResponse means mandatory experience/preferences, not routine saved name/contact fields. Record entryNeeds.personalResponse/registration with required and a short exact source quote when such tasks are required, and entryNeeds.logins with the actual observed login service URL and exact evidence quote. Do not invent requirements from optional text. If a login/registration/personal fact is needed under an ask policy, keep a candidate with its real requirements for the dashboard, not a fabricated answer. winnerNotice is optional metadata: record announcement channels (instagram_dm,direct_message,email,sms,phone,post_comment,story,site_notice,other), explicit/inferred/unknown basis, exact source URL/quote and reason. Never infer the notification method solely from collected contact fields. If unclear, set unknown with reason and continue without extra research or blocking the entry. Use readDisclosure=caption to expand a visibly collapsed Instagram caption by its observed ref; it is a read control, not engagement. Do not abandon an otherwise useful reel merely because its caption is collapsed. rect is [x,y,width,height] in viewport pixels. If the screenshot contains an embedded article but text/links are missing, first navigate to the observed iframe href (type=frame) to read that document. Never guess a link from a previous screenshot. A rejected discovery action is a reason to read a supported link or search another source, not to request user permission for a write.
 stale_observation history means the proposed action was NOT executed because the page changed. Do not repeat an ineffective popup click/key. In discovery, navigate an observed HTTP link directly or search another source. skipped_unstable_source means repeated stale actions caused a read-only return to another source; do not return to that skipped URL.
 If a complete URL is visibly printed inside the CURRENT poster, you may propose navigate with that exact URL; the app separately verifies it against the screenshot before read-only navigation. Do not invent a URL or decode a QR code by guessing.
@@ -425,7 +426,28 @@ export class Runner {
       await this.browser.navigate(readable);
     } else await this.redirectDiscovery(job, route, signal);
   }
+  private async skipKnownEntry(
+    job: Job,
+    url: string,
+    reason: string,
+    signal: AbortSignal,
+    onKnownPage = false,
+  ) {
+    job.history.push({ action: 'discovery_known_entry_skipped', url, reason });
+    job.history = job.history.slice(-30);
+    this.store.note(job.id, reason + ' · 다음 탐색 대상으로 이동합니다.');
+    const route = nextDiscoverySource(job);
+    if (onKnownPage && !route) await this.recoverDiscovery(job, route, signal);
+    else await this.redirectDiscovery(job, route, signal, !onKnownPage);
+  }
   private async snapshot(job: Job, signal: AbortSignal): Promise<Observation> {
+    const history = discoveryHistory(job);
+    const current = this.browser.page?.url();
+    const known = current && history?.urlReason(current);
+    if (current && known) {
+      await this.skipKnownEntry(job, current, known, signal, true);
+      return this.snapshot(job, signal);
+    }
     let o: Observation;
     try {
       o = await this.browser.observe();
@@ -463,6 +485,11 @@ export class Runner {
       } else throw error;
     }
     if (job.kind === 'discover') {
+      const redirected = history?.urlReason(o.url);
+      if (redirected) {
+        await this.skipKnownEntry(job, o.url, redirected, signal, true);
+        return this.snapshot(job, signal);
+      }
       observeDiscovery(job, o);
       job.sourceEvidence = collectEvidence(job.sourceEvidence || [], o);
       job.visitedUrls = [...new Set([...(job.visitedUrls || []), o.url])].slice(-40);
@@ -600,6 +627,7 @@ export class Runner {
       job.kind === 'discover' ? modelRepairFeedback(job.modelDiagnostics?.at(-1)) : undefined;
     let formatRetry: ModelDiagnostic | undefined;
     let waitingForModelRecovery = false;
+    let entryHistory: DiscoveryEntryHistory | undefined;
     try {
       if (
         job.uncertain &&
@@ -611,11 +639,15 @@ export class Runner {
         if (job.selectionKey && job.selectionKey !== key && job.steps > 0)
           throw new ServiceError('selection_changed_start_new_search');
         job.selectionKey = key;
-        reuseDiscoveryRejections(job, this.store.jobs());
+        const pastJobs = this.store.jobs();
+        entryHistory = new DiscoveryEntryHistory(this.store, job, pastJobs);
+        reuseDiscoveryRejections(job, pastJobs);
         reuseUnenteredCandidates(this.store, job);
       }
       await this.browser.open();
       signal.throwIfAborted();
+      const initialUrl = job.currentUrl || job.startUrl;
+      const initialExclusion = entryHistory?.urlReason(initialUrl);
       if (approved) {
         executionPhase = 'observation';
         const o = await this.snapshot(job, signal);
@@ -631,22 +663,28 @@ export class Runner {
         if (step.action === 'type' && step.text) job.approvedTexts.push(step.text);
         executionPhase = 'action';
         await this.execute(job, step, o, signal);
-      } else if (!job.currentUrl) {
-        await this.browser.navigate(job.startUrl);
+      } else if (initialExclusion) {
+        await this.skipKnownEntry(job, initialUrl, initialExclusion, signal, true);
       } else if (
+        !job.currentUrl ||
         !this.browser.page ||
         this.browser.page.url() === 'about:blank' ||
         this.browser.ownerJobId !== job.id
       ) {
         // Never reopen a possibly POST-backed or transient result after an uncertain submission.
-        if (job.uncertain) throw new ServiceError('submission_requires_manual_reconciliation');
-        await this.browser.navigate(job.currentUrl);
+        if (job.currentUrl && job.uncertain)
+          throw new ServiceError('submission_requires_manual_reconciliation');
+        await this.browser.navigate(initialUrl);
+        const resolved = this.browser.page?.url();
+        if (entryHistory && resolved && resolved !== initialUrl)
+          noteDiscoveryDestination(job, initialUrl, resolved);
       }
       this.browser.ownerJobId = job.id;
       while (job.steps < job.maxSteps) {
         signal.throwIfAborted();
         if (Date.now() - started > 15 * 60_000) throw new ServiceError('session_time_limit');
         executionPhase = 'observation';
+        entryHistory?.refresh();
         const o = await this.snapshot(job, signal);
         unchangedObservations =
           o.fingerprint === previousFingerprint ? unchangedObservations + 1 : 0;
@@ -663,6 +701,10 @@ export class Runner {
         }
         signal.throwIfAborted();
         const { image, ...observation } = o;
+        if (entryHistory)
+          observation.elements = o.elements.filter(
+            (e) => !e.href || !entryHistory?.urlReason(e.href),
+          );
         const context = {
           effectiveBudget: jobBudget(this.store, job),
           today: new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }),
@@ -694,12 +736,13 @@ export class Runner {
           knownEvents: this.store
             .events()
             .filter((e) => e.id !== job.retryEventId)
+            .slice(0, 100)
             .map((e) => ({
               title: e.title,
               entryUrl: e.entryUrl,
               submissionState: this.store.submission(e.id)?.state,
-            }))
-            .slice(0, 100),
+              managementMode: e.management?.mode,
+            })),
           approvedTexts: job.approvedTexts,
           retryTarget: job.retryEventId
             ? {
@@ -710,7 +753,7 @@ export class Runner {
             : undefined,
           history: job.history,
           memory: job.memory || '',
-          observedUrls: job.observedUrls || [],
+          observedUrls: (job.observedUrls || []).filter((u) => !entryHistory?.urlReason(u)),
           skippedUrls: job.skippedUrls || [],
           discovery:
             job.kind === 'discover'
@@ -903,8 +946,30 @@ export class Runner {
         staleFailures = 0;
         trace?.finish('accepted', 'read_plan');
         if (step.memory !== undefined) job.memory = step.memory;
-        if (job.kind === 'discover' && !job.uncertain) {
+        if (entryHistory && !job.uncertain) {
           const href = step.action === 'click' ? targetElement(o, step)?.href : step.url;
+          // A dashboard drop/restore can arrive while the model is deciding.
+          entryHistory.refresh();
+          const pageReason = entryHistory.urlReason(o.url);
+          if (pageReason) {
+            await this.skipKnownEntry(job, o.url, pageReason, signal, true);
+            continue;
+          }
+          const candidate = step.action === 'record_event' ? step.candidate : undefined;
+          const knownReason = candidate
+            ? entryHistory.candidateReason(candidate)
+            : (step.action === 'click' || step.action === 'navigate') &&
+              href &&
+              entryHistory.urlReason(href);
+          if (knownReason) {
+            await this.skipKnownEntry(
+              job,
+              candidate?.entryUrl || href || o.url,
+              knownReason,
+              signal,
+            );
+            continue;
+          }
           const readStep =
             step.action === 'click' && href
               ? { ...step, action: 'navigate' as const, url: href }

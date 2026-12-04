@@ -39,7 +39,7 @@ import { openExternalBrowser } from './external-browser.js';
 import { Model } from './model.js';
 import { Store, deadlineState, scoreCandidate, type Job } from './store.js';
 import { Runner } from './runner.js';
-import { jobNotice } from './job-notice.js';
+import { jobNotice, jobProgress } from './job-notice.js';
 import { demoPage } from './demo.js';
 import {
   SettingsSchema,
@@ -182,6 +182,7 @@ export async function createApp(options: {
   let runner: Runner;
   let scheduler: Scheduler;
   let manualNavigation = false;
+  let verifyingReceiptId: string | undefined;
   const model = new Model(auth);
   const server = createServer((request, response) => {
     void handle(request, response).catch((error) => {
@@ -318,7 +319,7 @@ export async function createApp(options: {
           assessment,
           preparationReasons: reasons,
           submissionState: store.submission(event.id)?.state,
-          lifecycle: entryLifecycle(store, event),
+          lifecycle: entryLifecycle(store, event, verifyingReceiptId),
           sourceEvidence: undefined,
         };
       });
@@ -329,7 +330,8 @@ export async function createApp(options: {
         auth: auth.publicInfo(),
         jobs: store.jobs().map((job) => ({
           ...job,
-          notice: jobNotice(job),
+          notice: jobNotice(job, verifyingReceiptId),
+          progress: jobProgress(job, verifyingReceiptId),
           formExecution: job.formExecution
             ? {
                 ...job.formExecution,
@@ -1052,6 +1054,7 @@ export async function createApp(options: {
         return send(response, 200, { notes: store.notes(id) });
       if (method !== 'POST') throw new ServiceError('method_not_allowed', 405);
       const managed = store.event(job.eventId || job.retryEventId || '');
+      if (verifyingReceiptId === job.id) throw new ServiceError('browser_busy', 409);
       if (
         managed?.management?.manualAt &&
         !managed.management.manualNotEnteredAt &&
@@ -1124,6 +1127,7 @@ export async function createApp(options: {
         if (runner.isBusy() || manualNavigation || !job.uncertain)
           throw new ServiceError('result_verification_unavailable');
         manualNavigation = true;
+        verifyingReceiptId = id;
         try {
           const verified = await verifyReceipt(
             store,
@@ -1135,6 +1139,7 @@ export async function createApp(options: {
           );
           return send(response, 200, { verified });
         } finally {
+          verifyingReceiptId = undefined;
           manualNavigation = false;
         }
       }

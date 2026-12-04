@@ -78,6 +78,26 @@ function seed(store: Store) {
   store.claimSubmission(e.id, j.id);
   return { e, j, candidate, context };
 }
+test('collected cards show active verification without unlocking retry or asking for action', () =>
+  fixture((store) => {
+    const { e, j } = seed(store);
+    j.status = 'running';
+    j.uncertain = true;
+    store.saveJob(j);
+    store.markSubmission(e.id, 'unknown');
+    const live = entryLifecycle(store, e);
+    assert.equal(live.label, '접수 결과 확인 중');
+    assert.equal(live.unknown, false);
+    assert.equal(live.canManage, false);
+    assert.equal(live.canRetry, false);
+    assert.equal(canPrepareEntry(store, e), false);
+    j.status = 'submission_unknown';
+    store.saveJob(j);
+    assert.equal(entryLifecycle(store, e).unknown, true);
+    assert.equal(entryLifecycle(store, e, j.id).label, '접수 증거 재확인 중');
+    assert.equal(store.submission(e.id)?.state, 'unknown');
+  }));
+
 test('drop and manual routing preserve duplicate locks, hide from automatic selection and require explicit manual evidence', () =>
   fixture((store) => {
     const { e, j, candidate, context } = seed(store);

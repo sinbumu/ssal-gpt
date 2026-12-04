@@ -217,8 +217,57 @@ export function errorNotice(error: unknown, phase: string, kind?: Job['kind']): 
   };
 }
 
-export function jobNotice(job: Job): JobNotice | undefined {
-  if (pendingFormStep(job) && job.formExecution && !['running', 'queued'].includes(job.status))
+// A write is locked before the click. The lock alone says nothing about whether
+// the worker has finished checking the result or anyone needs to intervene.
+export function jobProgress(job: Job, verifyingReceiptId?: string) {
+  if (job.status === 'completed') return;
+  if (verifyingReceiptId && verifyingReceiptId === job.id && job.uncertain)
+    return {
+      phase: 'saved_receipt',
+      label: '접수 증거 재확인 중',
+      reason: '저장된 제출 증거를 다시 읽고 있습니다.',
+    };
+  if (job.status === 'queued' && job.uncertain)
+    return {
+      phase: 'queued',
+      label: '결과 확인 대기',
+      reason: '실행 순서가 되면 기존 동작의 결과를 확인합니다.',
+    };
+  if (job.status !== 'running') return;
+  if (pendingFormStep(job))
+    return {
+      phase: 'transition',
+      label: '다음 페이지 확인 중',
+      reason: '다음 문항이 열렸는지 확인하고 있습니다.',
+    };
+  if (job.uncertain) {
+    const task = job.tasks?.find((t) => t.state === 'attempted');
+    const label =
+      task &&
+      { comment: '댓글 게시', follow: '팔로우', like: '좋아요', form: '제출', manual: '참여' }[
+        task.kind
+      ];
+    return label
+      ? {
+          phase: 'task_receipt',
+          label: label + ' 결과 확인 중',
+          reason: '대상 화면에서 방금 수행한 동작이 반영됐는지 자동으로 확인하고 있습니다.',
+        }
+      : {
+          phase: 'submission',
+          label: '접수 결과 확인 중',
+          reason: '제출 응답과 화면에서 접수 증거를 확인하고 있습니다.',
+        };
+  }
+}
+
+export function jobNotice(job: Job, verifyingReceiptId?: string): JobNotice | undefined {
+  if (
+    ['running', 'queued', 'completed'].includes(job.status) ||
+    (verifyingReceiptId && verifyingReceiptId === job.id)
+  )
+    return;
+  if (pendingFormStep(job) && job.formExecution)
     return {
       ...errorNotice(
         new ServiceError(
@@ -280,7 +329,6 @@ export function jobNotice(job: Job): JobNotice | undefined {
       reason: job.note,
       nextAction: '저장된 접수 증거를 확인하세요. 중복 제출 방지를 위해 자동 재시도하지 않습니다.',
     };
-  if (['running', 'queued', 'completed'].includes(job.status)) return;
   if (
     job.kind === 'discover' &&
     job.stopReason?.code === 'server_is_overloaded' &&

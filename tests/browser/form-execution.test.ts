@@ -80,6 +80,11 @@ for (const scenario of [
           const stage = ['0', '0,3', '0,3,7'].indexOf(p!);
           assert.equal(saved.formExecution?.input?.state, 'verified');
           assert.equal(saved.uncertain, stage === 2, 'only final submit uses receipt uncertainty');
+          const snapshot = await fetch(app.origin + '/api/state').then((r) => r.json());
+          const visible = snapshot.jobs.find((j: Job) => j.id === job.id);
+          assert.equal(visible.status, 'running');
+          assert.equal(visible.progress.phase, stage === 2 ? 'submission' : 'transition');
+          assert.equal(visible.notice, undefined);
           phases.push(
             stage === 2
               ? saved.formExecution!.submission!.state

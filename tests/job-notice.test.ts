@@ -1,8 +1,36 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { errorNotice, jobNotice, observationErrorCode } from '../src/job-notice.js';
+import { errorNotice, jobNotice, jobProgress, observationErrorCode } from '../src/job-notice.js';
 import { ServiceError } from '../src/auth.js';
 import type { Job } from '../src/store.js';
+
+test('verification stays progress until the worker stops, including a saved-evidence recheck', () => {
+  const j = {
+    id: 'receipt-test',
+    status: 'running',
+    uncertain: true,
+    intent: { kind: 'submission' },
+    receiptCheck: { at: 1, captureIncomplete: true },
+  } as Job;
+  assert.equal(jobProgress(j)?.phase, 'submission');
+  assert.equal(jobNotice(j), undefined);
+  j.intent = { ...j.intent!, kind: 'step', providerControl: 'google-next' };
+  assert.equal(jobProgress(j)?.phase, 'transition');
+  assert.equal(jobNotice(j), undefined);
+  delete j.intent;
+  j.status = 'queued';
+  assert.equal(jobProgress(j)?.phase, 'queued');
+  assert.equal(jobNotice(j), undefined);
+  j.status = 'submission_unknown';
+  assert.equal(jobProgress(j), undefined);
+  assert.equal(jobNotice(j)?.code, 'receipt_capture_incomplete');
+  assert.equal(jobProgress(j, j.id)?.phase, 'saved_receipt');
+  assert.equal(jobNotice(j, j.id), undefined);
+  assert.equal(jobNotice(j, 'different')?.category, 'technical');
+  j.status = 'completed';
+  assert.equal(jobProgress(j, j.id), undefined);
+  assert.equal(jobNotice(j), undefined);
+});
 
 test('stop categories separate limits, user authentication and technical errors without persisting raw messages', () => {
   assert.equal(errorNotice(new ServiceError('selection_call_limit'), 'model').category, 'normal');

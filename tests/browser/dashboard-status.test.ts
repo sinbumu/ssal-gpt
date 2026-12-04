@@ -318,3 +318,56 @@ test('attention defaults to two latest jobs, shows hidden reviews and expands wi
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('an older poll arriving after completion cannot restore an obsolete review card', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ssal-status-poll-'));
+  const app = await createApp({ dir, port: 0, headless: true });
+  app.scheduler.stop();
+  const ui = await chromium.launch();
+  const release = Promise.withResolvers<void>();
+  try {
+    const job = waitingJob(app);
+    const page = await ui.newPage();
+    await page.goto(app.origin);
+    const inbox = page.locator('[data-inbox="' + job.id + '"]');
+    await inbox.waitFor();
+    // Hold the next poll after its snapshot was taken. A normal dashboard action
+    // triggers an independent refresh while this response is still in flight.
+    const captured = Promise.withResolvers<void>();
+    await page.route(
+      '**/api/state',
+      async (route) => {
+        const saved = await route.fetch();
+        captured.resolve();
+        await release.promise;
+        await route.fulfill({
+          response: saved,
+          headers: { ...saved.headers(), 'x-old-poll': '1' },
+        });
+      },
+      { times: 1 },
+    );
+    await captured.promise;
+    app.store.complete(job, { quote: '가상 접수 확인' });
+    await page.locator('#reload-profile').click();
+    const done = page.locator('#jobs #job-' + job.id);
+    await done.waitFor({ state: 'attached' });
+    const oldResponse = page.waitForResponse((r) => r.headers()['x-old-poll'] === '1');
+    release.resolve();
+    await (await oldResponse).finished();
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    assert.equal(await done.count(), 1);
+    assert.equal(await inbox.count(), 0);
+    assert.equal(await page.locator('#pending-count').textContent(), '0');
+  } finally {
+    release.resolve();
+    await ui.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

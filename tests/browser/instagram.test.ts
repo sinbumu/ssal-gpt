@@ -458,6 +458,7 @@ test('form receipt precedes completion comment; dashboard approves phases and no
 });
 test('dashboard shows account/targets and posts approved social batch through the normal UI', async () => {
   const f = await fixture();
+  f.data.receiptPages = 3;
   const { chromium } = await import('playwright');
   const ui = await chromium.launch();
   try {
@@ -488,7 +489,16 @@ test('dashboard shows account/targets and posts approved social batch through th
       page.waitForResponse((r) => r.url().endsWith('/task')),
       form.getByRole('button').click(),
     ]);
+    const card = page.locator('#job-' + j.id);
+    await card.getByText('댓글 게시 결과 확인 중', { exact: true }).waitFor();
+    assert.doesNotMatch(
+      await card.innerText(),
+      /사용자 확인 필요|기술 오류|결과 불명|접수 결과 미확인/,
+    );
+    assert.equal(await card.locator('[data-action=reconcile], [data-task-review]').count(), 0);
+    assert.equal(await page.locator('#pending-count').innerText(), '0');
     await f.app.runner.finished();
+    await card.getByText('완료', { exact: true }).first().waitFor({ state: 'attached' });
     assert.equal(f.app.store.job(j.id)!.status, 'completed', f.app.store.job(j.id)!.note);
     assert.equal(f.data.posts, 1);
   } finally {

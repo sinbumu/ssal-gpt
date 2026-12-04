@@ -16,6 +16,8 @@ const statuses = {
   stopped: '중지',
 };
 let state;
+let refreshStarted = 0;
+let refreshApplied = 0;
 let initial = true;
 let rendered = '';
 let renderedBrowserEngine;
@@ -29,10 +31,9 @@ function updateActiveJobVisibility() {
     card.hidden = index >= activeJobLimit;
   });
   const hidden = cards.slice(activeJobLimit);
-  const pending = hidden.filter((card) =>
-    ['needs_user', 'approval', 'submission_unknown'].includes(
-      state.jobs.find((j) => j.id === card.dataset.activityJob)?.status,
-    ),
+  const pending = hidden.filter(
+    (card) =>
+      state.jobs.find((j) => j.id === card.dataset.activityJob)?.notice?.category === 'user',
   ).length;
   $('active-jobs-summary').textContent = cards.length
     ? `최근 생성 순 · ${Math.min(activeJobLimit, cards.length)} / ${cards.length}건 표시${hidden.length ? ` · 접힌 항목 ${hidden.length}건${pending ? ` (사용자 확인 대기 ${pending}건 포함)` : ''}` : ''}`
@@ -53,7 +54,15 @@ $('active-jobs-less').onclick = () => {
 const terminalJob = (job) => ['completed', 'stopped'].includes(job.status);
 function delegationIssue(job) {
   const a = job.autonomy;
-  if (!a || a.synthetic || job.uncertain || terminalJob(job) || job.archivedAt) return;
+  if (
+    !a ||
+    a.synthetic ||
+    job.uncertain ||
+    ['running', 'queued'].includes(job.status) ||
+    terminalJob(job) ||
+    job.archivedAt
+  )
+    return;
   if (!state.autonomy.policy.enabled) return 'disabled';
   if (state.autonomy.revision !== a.revision) return 'changed';
   if (a.expires < Date.now()) return 'expired';
@@ -344,7 +353,7 @@ function renderEntryBatch() {
   $('entry-batch-stop').hidden = !active;
   const current = active && b.items.find((i) => i.state === 'current');
   const job = current && state.jobs.find((j) => j.id === current.jobId);
-  const waiting = job && !['queued', 'running', 'completed'].includes(job.status);
+  const waiting = job && !job.progress && !['queued', 'running', 'completed'].includes(job.status);
   const policy =
     state.autonomy.policy.finalSubmit === 'auto'
       ? '위임한 최종 제출은 자동으로 진행합니다.'
@@ -352,7 +361,7 @@ function renderEntryBatch() {
   const done = b?.items.filter((i) => i.state === 'completed').length || 0;
   const skipped = b?.items.filter((i) => i.state === 'skipped').length || 0;
   $('entry-batch-status').textContent = active
-    ? `전체 ${b.items.length}건 · 접수 완료 ${done}건 · 건너뜀 ${skipped}건. ${waiting ? '현재 건의 확인을 기다립니다.' : b.note}`
+    ? `전체 ${b.items.length}건 · 접수 완료 ${done}건 · 건너뜀 ${skipped}건. ${waiting ? '현재 건의 확인을 기다립니다.' : job?.progress?.reason || b.note}`
     : `${b ? b.note + ' 완료 ' + done + '건 · 건너뜀 ' + skipped + '건. ' : ''}${state.autonomy.policy.enabled ? '시작 시점에 응모 가능한 전체 후보를 선정 점수순으로 진행합니다. ' + policy : '프로필·위임 정책에서 자율 응모를 켜 주세요.'}`;
   $('entry-batch-current').innerHTML = current
     ? `<p><strong>${esc(current.title)}</strong> <button type="button" data-entry-job="${esc(current.jobId)}">${waiting ? '확인함 열기' : '현재 작업 보기'}</button></p>`
@@ -440,7 +449,7 @@ function renderEvents() {
             remaining.length ||
             e.preparationReasons?.length ||
             e.submissionState;
-          return `<article class="event-card"><div class="card-top"><span class="pill ${blocked ? 'warning' : ''}">${esc(candidateBadge(e, blocked))}</span><small>${esc(e.organizer)}</small></div><h3>${esc(e.title)}</h3><p class="prize">${esc(e.prize)}</p>${e.lifecycle?.reason ? `<p class="entry-reason">${esc(e.lifecycle.reason)}</p>` : ''}<dl><dt>마감</dt><dd>${e.deadline ? esc(new Date(e.deadline).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })) : e.deadlineDate ? `${esc(e.deadlineDate)} · 시각 미표기` : '확인되지 않음'}</dd><dt>선정</dt><dd>${e.winners ? `${e.winners}명` : '인원 미확인'} · 추정 소요 ${e.effortMinutes}분</dd></dl><div class="candidate-reasons"><strong>${e.preparationReasons?.length ? '자동 준비 보류 이유' : '선정 이유'}</strong><ul>${(e.preparationReasons?.length ? e.preparationReasons : e.assessment?.reasons || []).map((r) => `<li>${esc(r)}</li>`).join('')}</ul>${e.assessment?.adjustments?.length ? '<a href="#selection-policy">운영 탭에서 조건 조정</a>' : ''}</div><ul>${e.requirements.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>${deadlineDetails(e)}${conditionDetails(e)}${remaining.length ? `<p class="warning-text">${remaining.map(esc).join(' · ')}</p>` : ''}<details><summary>추천 근거와 원문 증거</summary><p>${e.scoreReasons.map(esc).join(' · ')}</p><blockquote>${esc(e.evidenceQuote)}</blockquote><p>${e.evidenceKind === 'image' ? '이미지에서 해석한 조건 · 실행 전 확인 필요' : '원문 텍스트 확인'}</p><a href="/evidence/${esc(e.screenshot)}" target="_blank">확인 당시 화면 ↗</a></details><details class="event-review"><summary>조건 재검토</summary><form data-event-review="${esc(e.id)}"><label>확인한 참여 주소<input name="entryUrl" type="url" required value="${esc(e.entryUrl)}"></label><label>확인한 마감 날짜<input name="deadlineDate" type="date" value="${esc(e.deadlineDate || '')}"></label><label>아직 해결되지 않은 조건 (한 줄씩)<textarea name="blockers">${esc(e.blockers.join('\n'))}</textarea></label><label>원문에서 확인한 내용<textarea name="note" required minlength="5" placeholder="기존 조건을 바꾸는 근거를 적어주세요."></textarea></label><button type="submit" ${state.busy ? 'disabled' : ''}>검토 내용 저장</button></form>${e.reviews?.length ? `<p class="hint">최근 검토: ${esc(e.reviews.at(-1).note)}</p>` : ''}</details><div class="card-actions">${safeLink(e.sourceUrl, '확인한 원문')}${safeLink(e.entryUrl, '참여 페이지')}<button data-apply="${esc(e.id)}" ${blocked || state.busy ? 'disabled' : ''}>${e.submissionState === 'completed' ? '응모 완료' : e.submissionState ? esc(e.lifecycle?.label || '기존 작업 확인') : '응모 준비'}</button>${e.lifecycle?.canManage ? `<button data-entry-manage="${esc(e.id)}" ${state.busy ? 'disabled' : ''}>처리 방법 선택</button>` : ''}</div></article>`;
+          return `<article class="event-card"><div class="card-top"><span class="pill ${['checking', 'running'].includes(e.lifecycle?.status) ? 'active' : blocked ? 'warning' : ''}">${esc(candidateBadge(e, blocked))}</span><small>${esc(e.organizer)}</small></div><h3>${esc(e.title)}</h3><p class="prize">${esc(e.prize)}</p>${e.lifecycle?.reason ? `<p class="entry-reason">${esc(e.lifecycle.reason)}</p>` : ''}<dl><dt>마감</dt><dd>${e.deadline ? esc(new Date(e.deadline).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })) : e.deadlineDate ? `${esc(e.deadlineDate)} · 시각 미표기` : '확인되지 않음'}</dd><dt>선정</dt><dd>${e.winners ? `${e.winners}명` : '인원 미확인'} · 추정 소요 ${e.effortMinutes}분</dd></dl>${['checking', 'running'].includes(e.lifecycle?.status) ? '' : `<div class="candidate-reasons"><strong>${e.preparationReasons?.length ? '자동 준비 보류 이유' : '선정 이유'}</strong><ul>${(e.preparationReasons?.length ? e.preparationReasons : e.assessment?.reasons || []).map((r) => `<li>${esc(r)}</li>`).join('')}</ul>${e.assessment?.adjustments?.length ? '<a href="#selection-policy">운영 탭에서 조건 조정</a>' : ''}</div>`}<ul>${e.requirements.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>${deadlineDetails(e)}${conditionDetails(e)}${remaining.length ? `<p class="warning-text">${remaining.map(esc).join(' · ')}</p>` : ''}<details><summary>추천 근거와 원문 증거</summary><p>${e.scoreReasons.map(esc).join(' · ')}</p><blockquote>${esc(e.evidenceQuote)}</blockquote><p>${e.evidenceKind === 'image' ? '이미지에서 해석한 조건 · 실행 전 확인 필요' : '원문 텍스트 확인'}</p><a href="/evidence/${esc(e.screenshot)}" target="_blank">확인 당시 화면 ↗</a></details><details class="event-review"><summary>조건 재검토</summary><form data-event-review="${esc(e.id)}"><label>확인한 참여 주소<input name="entryUrl" type="url" required value="${esc(e.entryUrl)}"></label><label>확인한 마감 날짜<input name="deadlineDate" type="date" value="${esc(e.deadlineDate || '')}"></label><label>아직 해결되지 않은 조건 (한 줄씩)<textarea name="blockers">${esc(e.blockers.join('\n'))}</textarea></label><label>원문에서 확인한 내용<textarea name="note" required minlength="5" placeholder="기존 조건을 바꾸는 근거를 적어주세요."></textarea></label><button type="submit" ${state.busy ? 'disabled' : ''}>검토 내용 저장</button></form>${e.reviews?.length ? `<p class="hint">최근 검토: ${esc(e.reviews.at(-1).note)}</p>` : ''}</details><div class="card-actions">${safeLink(e.sourceUrl, '확인한 원문')}${safeLink(e.entryUrl, '참여 페이지')}<button data-apply="${esc(e.id)}" ${blocked || state.busy ? 'disabled' : ''}>${e.submissionState === 'completed' ? '응모 완료' : e.submissionState ? esc(e.lifecycle?.label || '기존 작업 확인') : '응모 준비'}</button>${e.lifecycle?.canManage ? `<button data-entry-manage="${esc(e.id)}" ${state.busy ? 'disabled' : ''}>처리 방법 선택</button>` : ''}</div></article>`;
         })
         .join('')
     : '<div class="empty">현재 필터에 맞는 기회가 없습니다.</div>';
@@ -736,16 +745,18 @@ function renderFormExecution(j) {
     ] || '이동 전';
   const final =
     {
-      review: '최종 제출 승인 대기',
-      observing: '최종 접수 판정 중',
+      review: j.autonomy?.finalApproval ? '승인 완료 · 제출 준비' : '최종 제출 승인 대기',
+      observing: j.progress ? j.progress.label : j.uncertain ? '접수 미확인' : '최종 접수 판정 중',
       accepted: '접수 완료',
       unconfirmed: '접수 미확인',
     }[f.submission?.state] || '최종 제출 전';
   return `<div class="form-execution"><strong>폼 진행 단계</strong><p>입력 · ${esc(input)}${f.input ? ` (${f.input.fields}개)` : ''}<br>페이지 전환 · ${esc(next)} (${f.pages.length}회 확인)<br>최종 제출 · ${esc(final)}</p>${f.pages.length ? `<details><summary>페이지 전환 근거</summary><ol>${f.pages.map((p) => `<li>${esc(p.reason)} · 관찰 ${p.attempts}회 · 연결 요청 ${p.requests}건${p.statuses.length ? ` · HTTP ${p.statuses.map(esc).join(', ')}` : ''}</li>`).join('')}</ol></details>` : ''}</div>`;
 }
 function renderOutcome(j) {
-  if (!j.uncertain && !j.holdNote && !j.archivedAt) return '';
-  return `<div class="outcome-note">${j.archivedAt ? '<strong>보관한 작업 · 자동 실행 안 함</strong>' : ''}${j.uncertain ? '<strong>접수 결과 미확인 · 재응모 잠금 유지</strong><p>완료나 실패가 확정된 상태가 아닙니다. 중복 제출을 막기 위해 자동 재시도하지 않습니다.</p>' : ''}${j.holdNote ? `<p class="consent-notice">${esc(j.holdNote)}</p>` : ''}${j.uncertain ? '<p class="hint">접수 증거를 다시 확인하거나, 실제 미제출을 확인한 뒤 현재 화면에서 이어갈 수 있습니다. 이어갈 화면이 없다면 미확인 상태로 보관할 수 있습니다.</p>' : ''}</div>`;
+  const unresolved =
+    j.uncertain && !j.progress && !['running', 'queued', 'completed'].includes(j.status);
+  if (!unresolved && !j.holdNote && !j.archivedAt) return '';
+  return `<div class="outcome-note">${j.archivedAt ? '<strong>보관한 작업 · 자동 실행 안 함</strong>' : ''}${unresolved ? '<strong>접수 결과 미확인 · 재응모 잠금 유지</strong><p>완료나 실패가 확정된 상태가 아닙니다. 중복 제출을 막기 위해 자동 재시도하지 않습니다.</p>' : ''}${j.holdNote ? `<p class="consent-notice">${esc(j.holdNote)}</p>` : ''}${unresolved ? '<p class="hint">접수 증거를 다시 확인하거나, 실제 미제출을 확인한 뒤 현재 화면에서 이어갈 수 있습니다. 이어갈 화면이 없다면 미확인 상태로 보관할 수 있습니다.</p>' : ''}</div>`;
 }
 function renderJobBudget(j) {
   const b = j.budget;
@@ -779,6 +790,7 @@ function renderDiscoveryBudgetHint() {
     `실제 탐색 상한: 최대 ${Math.min(requested, policy)}회 · 이 화면 ${requested}회 / 운영 설정 ${policy}회 중 먼저 도달하는 한도가 적용됩니다. 하루 사용량 한도도 적용됩니다.`;
 }
 function renderJobActions(j) {
+  if (['saved_receipt', 'queued'].includes(j.progress?.phase)) return '';
   const budgetBlocked = j.kind === 'discover' && !!j.budget?.blocked;
   const b = (action, label, disabled = false) =>
     `<button data-action="${action}" data-job="${j.id}" ${disabled ? 'disabled' : ''}>${label}</button>`;
@@ -796,7 +808,11 @@ function render() {
   if (initial && !state.autonomy.policy.enabled) $('prepare-one').checked = false;
   if (lastInboxAction) {
     const j = state.jobs.find((j) => j.id === lastInboxAction.id);
-    if (j && ['stopped', 'failed', 'completed', 'submission_unknown'].includes(j.status)) {
+    if (
+      j &&
+      !j.progress &&
+      ['stopped', 'failed', 'completed', 'submission_unknown'].includes(j.status)
+    ) {
       toast(`방금 처리한 응모: ${jobNote(j)}`, j.status !== 'completed');
       lastInboxAction = undefined;
     }
@@ -903,13 +919,14 @@ function render() {
   const cards = state.jobs.length
     ? state.jobs.map(
         (j) =>
-          `<article data-activity-job="${esc(j.id)}" class="job" id="job-${esc(j.id)}"><div class="section-head"><div><span class="pill ${j.status === 'running' ? 'active' : j.status === 'submission_unknown' ? 'warning' : ''}">${esc(j.notice ? { normal: '정상 중단', technical: '기술 오류', user: '사용자 확인 필요' }[j.notice.category] : statuses[j.status])}</span><h3>${esc({ result: '당첨 발표 확인', discover: '이벤트 탐색', apply: '이벤트 응모', demo: '합성 화면 테스트', autonomy_demo: '자율 설문 테스트' }[j.kind])}</h3></div><small>${esc(j.provider.kind === 'chatgpt' ? 'ChatGPT 플랜' : 'OpenAI API')} · ${esc(j.provider.model)}</small></div>${j.eventId ? `<p class="job-event-title">${esc(state.events.find((e) => e.id === j.eventId)?.title || '')}</p>` : ''}<p>${esc(j.notice?.reason || jobNote(j))}</p>${renderJobNotice(j)}${renderFormExecution(j)}${renderOutcome(j)}${renderReceiptCheck(j.receiptCheck)}${renderJobBudget(j)}${j.discoveryStart ? `<p class="hint">시작 전략 · ${esc(j.discoveryStart.reason)}${j.discoveryStart.query ? `<br>검색어: ${esc(j.discoveryStart.query)}` : ''}</p>` : ''}${j.kind === 'discover' ? `<div class="job-meta">자동 출처 전환 ${j.discovery?.switches || 0}/${j.discovery?.switchLimit ?? 6}회</div>` : ''}${renderReadTraces(j)}${renderTasks(j)}${renderInbox(j)}${j.approval && j.status === 'approval' && !j.archivedAt ? `<div class="approval"><strong>${j.approval.kind === 'content' ? '입력 내용 확인' : '외부 동작 확인'}</strong><p>${esc(j.approval.url)}</p><p>대상: ${esc(j.approval.target?.label || '화면의 선택 좌표')} ${j.approval.target?.href ? safeLink(j.approval.target.href, '이동 주소') : ''}</p><p>동작: ${esc(j.approval.action.action)} · ${esc(j.approval.action.reason)}</p>${j.approval.action.text ? `<pre>${esc(j.approval.action.text)}</pre>` : ''}${renderFormReview(j.approval.form, j.approval.url)}<p class="hint">이 내용과 현재 화면에 한해 허용됩니다. 화면이 바뀌면 다시 확인합니다.</p><button class="primary" data-action="approve" data-job="${j.id}" data-approval="${j.approval.id}">확인한 동작 실행</button></div>` : ''}<details class="evidence"><summary>관찰 화면과 실행 내역</summary>${j.screenshot ? `<a href="/evidence/${esc(j.screenshot)}" target="_blank"><img loading="lazy" src="/evidence/${esc(j.screenshot)}" alt="이 작업의 최근 브라우저 관찰 화면"></a>` : '<p>아직 관찰 화면이 없습니다.</p>'}<ol>${j.history.map((h) => `<li>${esc(h.reason)} <small>${esc(h.action)}</small></li>`).join('')}</ol></details>${!j.autonomy && !j.archivedAt && j.notice?.category === 'user' && !j.uncertain && ['needs_user', 'paused'].includes(j.status) ? `<details><summary>내 답변 전달하기</summary><form data-job-context="${esc(j.id)}"><p class="hint">현재 질문에 대한 실제 답을 적어주세요. 비밀번호·연락처는 전용 브라우저에 직접 입력하세요.</p><textarea name="text" required maxlength="2000" placeholder="질문과 답변을 함께 적어주세요."></textarea><button type="submit">답변 저장 후 재개</button></form></details>` : ''}${renderJobActions(j)}</article>`,
+          `<article data-activity-job="${esc(j.id)}" class="job" id="job-${esc(j.id)}"><div class="section-head"><div><span class="pill ${j.progress || j.status === 'running' ? 'active' : j.status === 'submission_unknown' ? 'warning' : ''}">${esc(j.progress?.label || (j.notice ? { normal: '정상 중단', technical: '기술 오류', user: '사용자 확인 필요' }[j.notice.category] : statuses[j.status]))}</span><h3>${esc({ result: '당첨 발표 확인', discover: '이벤트 탐색', apply: '이벤트 응모', demo: '합성 화면 테스트', autonomy_demo: '자율 설문 테스트' }[j.kind])}</h3></div><small>${esc(j.provider.kind === 'chatgpt' ? 'ChatGPT 플랜' : 'OpenAI API')} · ${esc(j.provider.model)}</small></div>${j.eventId ? `<p class="job-event-title">${esc(state.events.find((e) => e.id === j.eventId)?.title || '')}</p>` : ''}<p>${esc(j.progress?.reason || j.notice?.reason || jobNote(j))}</p>${renderJobNotice(j)}${renderFormExecution(j)}${renderOutcome(j)}${j.progress && j.receiptCheck?.outcome !== 'accepted' ? '' : renderReceiptCheck(j.receiptCheck)}${renderJobBudget(j)}${j.discoveryStart ? `<p class="hint">시작 전략 · ${esc(j.discoveryStart.reason)}${j.discoveryStart.query ? `<br>검색어: ${esc(j.discoveryStart.query)}` : ''}</p>` : ''}${j.kind === 'discover' ? `<div class="job-meta">자동 출처 전환 ${j.discovery?.switches || 0}/${j.discovery?.switchLimit ?? 6}회</div>` : ''}${renderReadTraces(j)}${renderTasks(j)}${renderInbox(j)}${j.approval && j.status === 'approval' && !j.archivedAt ? `<div class="approval"><strong>${j.approval.kind === 'content' ? '입력 내용 확인' : '외부 동작 확인'}</strong><p>${esc(j.approval.url)}</p><p>대상: ${esc(j.approval.target?.label || '화면의 선택 좌표')} ${j.approval.target?.href ? safeLink(j.approval.target.href, '이동 주소') : ''}</p><p>동작: ${esc(j.approval.action.action)} · ${esc(j.approval.action.reason)}</p>${j.approval.action.text ? `<pre>${esc(j.approval.action.text)}</pre>` : ''}${renderFormReview(j.approval.form, j.approval.url)}<p class="hint">이 내용과 현재 화면에 한해 허용됩니다. 화면이 바뀌면 다시 확인합니다.</p><button class="primary" data-action="approve" data-job="${j.id}" data-approval="${j.approval.id}">확인한 동작 실행</button></div>` : ''}<details class="evidence"><summary>관찰 화면과 실행 내역</summary>${j.screenshot ? `<a href="/evidence/${esc(j.screenshot)}" target="_blank"><img loading="lazy" src="/evidence/${esc(j.screenshot)}" alt="이 작업의 최근 브라우저 관찰 화면"></a>` : '<p>아직 관찰 화면이 없습니다.</p>'}<ol>${j.history.map((h) => `<li>${esc(h.reason)} <small>${esc(h.action)}</small></li>`).join('')}</ol></details>${!j.autonomy && !j.archivedAt && j.notice?.category === 'user' && !j.uncertain && ['needs_user', 'paused'].includes(j.status) ? `<details><summary>내 답변 전달하기</summary><form data-job-context="${esc(j.id)}"><p class="hint">현재 질문에 대한 실제 답을 적어주세요. 비밀번호·연락처는 전용 브라우저에 직접 입력하세요.</p><textarea name="text" required maxlength="2000" placeholder="질문과 답변을 함께 적어주세요."></textarea><button type="submit">답변 저장 후 재개</button></form></details>` : ''}${renderJobActions(j)}</article>`,
       )
     : [];
   const active = (j) => !j.archivedAt && !terminalJob(j);
   $('pending-count').textContent = state.jobs.filter(
     (j) =>
       active(j) &&
+      !j.progress &&
       ['paused', 'failed', 'needs_user', 'approval', 'submission_unknown'].includes(j.status),
   ).length;
   $('active-jobs').innerHTML =
@@ -922,9 +939,14 @@ function render() {
   restoreInboxEdits();
 }
 async function refresh() {
+  const sequence = ++refreshStarted;
   try {
-    state = await api('/api/state');
+    const snapshot = await api('/api/state');
+    if (sequence < refreshApplied) return;
+    refreshApplied = sequence;
+    state = snapshot;
   } catch (error) {
+    if (sequence < refreshApplied) return;
     throw new Error(`서버 상태를 불러오지 못했습니다. ${error.message}`);
   }
   try {
@@ -2516,12 +2538,12 @@ function renderTasks(job) {
     pending: '대기',
     review: '확인 필요',
     approved: '위임됨',
-    attempted: '결과 불명',
+    attempted: job.progress ? '결과 확인 중' : '결과 불명',
     verified: '화면 확인',
     manual_reported: '사용자 완료 보고',
   };
   const pending = job.tasks.filter((t) => ['review', 'attempted'].includes(t.state));
-  return `<div class="inbox"><h4>참여 과제</h4><ol>${job.tasks.map((t) => `<li>${esc(labels[t.kind])} · ${esc(status[t.state])} — ${esc(t.instruction)}${t.proof ? `<small> · ${esc(t.proof.quote)}</small>` : ''}</li>`).join('')}</ol>${!job.archivedAt && ['needs_user', 'submission_unknown'].includes(job.status) && pending.length ? `<form data-task-review="${esc(job.id)}">${pending.map((t) => `<fieldset><legend>${esc(labels[t.kind])} · ${esc(t.instruction)}</legend>${safeLink(t.url, '과제 대상 열기')}<blockquote>${esc(t.quote)}</blockquote>${t.permitted && !t.attempt ? `<p class="hint">${t.route === 'instagram_browser' ? '인스타 브라우저 대행입니다. 이 작업에서 확인한 계정·대상·문구만 실행하며 플랫폼 공식 승인으로 표시하지 않습니다.' : '자동 실행 허용 근거가 등록된 경로입니다. 아래 내용은 이 작업·대상에만 적용합니다.'}</p>${t.preview ? `<p><strong>실행 계정</strong> @${esc(t.preview.actor)} · <strong>대상 계정</strong> @${esc(t.preview.subject)}</p>` : t.route === 'instagram_browser' ? '<p class="hint">현재 계정·대상 확인이 필요합니다. 아래 ‘새 화면에서 재개’를 눌러 다시 확인하세요.</p>' : ''}<input type="hidden" name="mode-${esc(t.id)}" value="approve">${t.kind === 'comment' ? renderCommentEditor(t) : ''}` : `<p class="hint">자동 실행 ${t.attempt ? '결과가 불명확합니다' : '허용 경로가 확인되지 않았습니다'}. 직접 확인한 결과만 기록하세요.</p><input type="hidden" name="mode-${esc(t.id)}" value="manual"><label>직접 수행·확인한 결과<textarea name="evidence-${esc(t.id)}" required maxlength="2000"></textarea></label>`}</fieldset>`).join('')}<button type="submit" ${state.busy || pending.some((t) => t.route === 'instagram_browser' && t.permitted && !t.attempt && !t.preview) ? 'disabled' : ''}>과제 확인을 한 번에 저장하고 계속</button></form>` : ''}</div>`;
+  return `<div class="inbox"><h4>참여 과제</h4><ol>${job.tasks.map((t) => `<li>${esc(labels[t.kind])} · ${esc(status[t.state])} — ${esc(t.instruction)}${t.proof ? `<small> · ${esc(t.proof.quote)}</small>` : ''}</li>`).join('')}</ol>${!job.archivedAt && !job.progress && ['needs_user', 'submission_unknown'].includes(job.status) && pending.length ? `<form data-task-review="${esc(job.id)}">${pending.map((t) => `<fieldset><legend>${esc(labels[t.kind])} · ${esc(t.instruction)}</legend>${safeLink(t.url, '과제 대상 열기')}<blockquote>${esc(t.quote)}</blockquote>${t.permitted && !t.attempt ? `<p class="hint">${t.route === 'instagram_browser' ? '인스타 브라우저 대행입니다. 이 작업에서 확인한 계정·대상·문구만 실행하며 플랫폼 공식 승인으로 표시하지 않습니다.' : '자동 실행 허용 근거가 등록된 경로입니다. 아래 내용은 이 작업·대상에만 적용합니다.'}</p>${t.preview ? `<p><strong>실행 계정</strong> @${esc(t.preview.actor)} · <strong>대상 계정</strong> @${esc(t.preview.subject)}</p>` : t.route === 'instagram_browser' ? '<p class="hint">현재 계정·대상 확인이 필요합니다. 아래 ‘새 화면에서 재개’를 눌러 다시 확인하세요.</p>' : ''}<input type="hidden" name="mode-${esc(t.id)}" value="approve">${t.kind === 'comment' ? renderCommentEditor(t) : ''}` : `<p class="hint">자동 실행 ${t.attempt ? '결과가 불명확합니다' : '허용 경로가 확인되지 않았습니다'}. 직접 확인한 결과만 기록하세요.</p><input type="hidden" name="mode-${esc(t.id)}" value="manual"><label>직접 수행·확인한 결과<textarea name="evidence-${esc(t.id)}" required maxlength="2000"></textarea></label>`}</fieldset>`).join('')}<button type="submit" ${state.busy || pending.some((t) => t.route === 'instagram_browser' && t.permitted && !t.attempt && !t.preview) ? 'disabled' : ''}>과제 확인을 한 번에 저장하고 계속</button></form>` : ''}</div>`;
 }
 document.addEventListener('submit', (event) => {
   const form = event.target;

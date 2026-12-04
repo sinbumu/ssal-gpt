@@ -10,32 +10,33 @@ import {
   type Job,
 } from './store.js';
 import type { BrowserEngine } from './browser.js';
+import { jobProgress } from './job-notice.js';
 
-export function entryLifecycle(store: Store, event: EventRecord) {
+export function entryLifecycle(store: Store, event: EventRecord, verifyingReceiptId?: string) {
   const row = store.submission(event.id);
   const job = row ? store.job(String(row.job_id)) : undefined;
   const retry = event.management?.retryJobId ? store.job(event.management.retryJobId) : undefined;
   const rechecking =
     !!retry && !retry.archivedAt && !['completed', 'stopped', 'failed'].includes(retry.status);
   const completed = row?.state === 'completed';
-  const unknown = row?.state === 'unknown' || !!job?.uncertain;
+  const locked = row?.state === 'unknown' || !!job?.uncertain;
+  const progress = job && jobProgress(job, verifyingReceiptId);
+  const unknown = locked && !completed && !progress;
   const mode = event.management?.mode || 'active';
   const manualUnconfirmed = !!event.management?.manualAt && !event.management.manualNotEnteredAt;
   const status = completed
     ? 'completed'
     : mode !== 'active'
       ? mode
-      : unknown
-        ? 'unknown'
-        : rechecking
-          ? 'rechecking'
-          : job?.status === 'stopped'
-            ? 'stopped'
-            : job?.status === 'failed'
-              ? 'failed'
-              : job?.archivedAt
-                ? 'held'
-                : job?.status || 'candidate';
+      : progress
+        ? 'checking'
+        : unknown
+          ? 'unknown'
+          : rechecking
+            ? 'rechecking'
+            : job?.archivedAt && !['stopped', 'failed'].includes(job.status)
+              ? 'held'
+              : job?.status || 'candidate';
   const labels: Record<string, string> = {
     completed: '응모 완료',
     dropped: '드랍',
@@ -54,53 +55,53 @@ export function entryLifecycle(store: Store, event: EventRecord) {
   };
   const canRetry =
     !completed &&
-    !unknown &&
+    !locked &&
     mode === 'active' &&
     !manualUnconfirmed &&
     !rechecking &&
     row?.state === 'in_progress' &&
     unattemptedEntry(job) &&
     deadlineState(event) === 'available';
-  const reason = unknown
-    ? '제출했을 가능성이 있어 새 응모를 만들지 않습니다. 기존 접수 결과를 확인하세요.'
-    : mode !== 'active'
-      ? event.management?.note ||
-        (mode === 'manual'
-          ? '직접 참여 후 완료 여부를 기록하세요.'
-          : '기본 목록과 자동 선정에서 제외했습니다.')
-      : retry && !retry.prepareOne?.childId
-        ? retry.note
-        : job
-          ? job.switchReason ||
-            [...job.history]
-              .reverse()
-              .find((h) => /needs_user|skip_source|unavailable/.test(h.action))?.reason ||
-            job.note
-          : '';
+  const reason = progress
+    ? progress.reason
+    : unknown
+      ? '제출했을 가능성이 있어 새 응모를 만들지 않습니다. 기존 접수 결과를 확인하세요.'
+      : mode !== 'active'
+        ? event.management?.note ||
+          (mode === 'manual'
+            ? '직접 참여 후 완료 여부를 기록하세요.'
+            : '기본 목록과 자동 선정에서 제외했습니다.')
+        : retry && !retry.prepareOne?.childId
+          ? retry.note
+          : job
+            ? (job.status === 'stopped' && job.switchReason) || job.note
+            : '';
   return {
     status,
-    label: labels[status] || status,
+    label: status === 'checking' && progress ? progress.label : labels[status] || status,
     reason,
     unknown,
     manualUnconfirmed,
     canRetry,
     retryBlockedReason: canRetry
       ? ''
-      : unknown
-        ? '접수 결과 확인이 먼저 필요합니다.'
-        : manualUnconfirmed
-          ? '수동 진행으로 넘긴 적이 있습니다. 외부 참여가 없었는지 직접 확인해야 자율 재도전을 요청할 수 있습니다.'
-          : row && !unattemptedEntry(job)
-            ? '기존 실행·행동 기록이 있어 새 응모 대신 기존 작업 확인 또는 수동 처리가 필요합니다.'
-            : deadlineState(event) !== 'available'
-              ? '현재 참여 기간을 확인할 수 없습니다.'
-              : '진행 상태를 먼저 정리하세요.',
+      : progress
+        ? progress.reason
+        : locked
+          ? '접수 결과 확인이 먼저 필요합니다.'
+          : manualUnconfirmed
+            ? '수동 진행으로 넘긴 적이 있습니다. 외부 참여가 없었는지 직접 확인해야 자율 재도전을 요청할 수 있습니다.'
+            : row && !unattemptedEntry(job)
+              ? '기존 실행·행동 기록이 있어 새 응모 대신 기존 작업 확인 또는 수동 처리가 필요합니다.'
+              : deadlineState(event) !== 'available'
+                ? '현재 참여 기간을 확인할 수 없습니다.'
+                : '진행 상태를 먼저 정리하세요.',
     jobId: rechecking ? retry!.id : job?.id,
     jobArchived: rechecking ? !!retry!.archivedAt : !!job?.archivedAt,
     canResume: rechecking
       ? ['paused', 'failed', 'needs_user'].includes(retry!.status) && !retry!.archivedAt
-      : !!job && !job.archivedAt && !unknown && ['paused', 'failed'].includes(job.status),
-    canManage: !completed && job?.status !== 'running' && retry?.status !== 'running',
+      : !!job && !job.archivedAt && !locked && ['paused', 'failed'].includes(job.status),
+    canManage: !completed && !progress && job?.status !== 'running' && retry?.status !== 'running',
     hiddenByDefault: completed || mode !== 'active' || (!!job?.archivedAt && !event.management),
   };
 }

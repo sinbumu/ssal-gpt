@@ -115,7 +115,7 @@ export async function verifyNaverContinuation(
     browser.ownerJobId !== job.id ||
     !noPostNext(job) ||
     o.url !== job.intent!.url ||
-    !view.questions.some((q) => q.required) ||
+    view.url !== o.url ||
     view.questions.some((q) => observedQuote(job.intent!.beforeText, q.label)) ||
     !view.buttons.some((b) => b.providerControl)
   )
@@ -131,18 +131,30 @@ export async function verifyNaverContinuation(
         : !savedNaverContinuation(job))
   )
     return false;
+  // A branched survey can land directly on a final, optional-only section.
+  // Without a prior counter, require the known Next to change to Submit.
+  let question = view.questions.find((q) => q.required);
+  if (!question) {
+    const final = progress.current === progress.total;
+    if (
+      job.intent!.kind !== 'step' ||
+      job.intent!.providerControl !== 'naver-next' ||
+      progress.current < 2 ||
+      (!final && !before) ||
+      view.buttons.length !== 1 ||
+      view.buttons[0]!.providerControl !== (final ? 'naver-submit' : 'naver-next') ||
+      job.receiptCapture?.diagnostics?.pageClosed ||
+      job.receiptCapture?.diagnostics?.popups
+    )
+      return false;
+    question = view.questions.find((q) => observedQuote(o.text, q.label));
+    if (!question) return false;
+  }
   const back = browser.page!.locator('#nsv_page_control_prev');
   if ((await back.count()) !== 1 || !(await back.isVisible()) || !(await back.isEnabled()))
     return false;
   await browser.assertFresh(o.id, 'navigate');
-  recordContinuation(
-    store,
-    job,
-    o,
-    progress.current,
-    view.questions.find((q) => q.required)!.label,
-    false,
-  );
+  recordContinuation(store, job, o, progress.current, question.label, false);
   return true;
 }
 

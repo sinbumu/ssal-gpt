@@ -165,6 +165,8 @@ export function errorNotice(error: unknown, phase: string, kind?: Job['kind']): 
     step_controls_or_definition_unverified:
       '다음 섹션의 경로는 관찰했지만 문항·이동 버튼을 검증하지 못했습니다.',
     step_page_or_controls_unverified: '다음 페이지 번호·문항·이동 버튼을 함께 확인하지 못했습니다.',
+    naver_optional_section_unverified:
+      '네이버폼의 다음 화면에서 페이지 번호와 새 선택 문항, 해당 단계의 이동 버튼, 전송 기록을 함께 확인하지 못했습니다.',
     browser_observation_unstable:
       '화면 전환이 반복되어 두 번 다시 읽은 뒤에도 안정된 화면을 확보하지 못했습니다.',
     browser_observation_failed: '브라우저 화면을 읽는 중 분류되지 않은 오류가 발생했습니다.',

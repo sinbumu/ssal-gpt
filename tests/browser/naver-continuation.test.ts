@@ -7,17 +7,23 @@ import { randomUUID } from 'node:crypto';
 import { createApp } from '../../src/server.js';
 import { createAutonomy, syntheticSettings, hash } from '../../src/autonomy.js';
 import { inspectForm } from '../../src/forms.js';
+import { verifyPageTransition } from '../../src/form-transition.js';
+import { beginFormAction } from '../../src/form-execution.js';
 import { captureReceipt } from '../../src/receipt.js';
 import type { Job } from '../../src/store.js';
 const url = 'https://form.naver.com/response/fixtureNaver';
 const target = 'https://survey-api.naver.com/api/form/surveys/fixtureNaver/answers';
 const first = `<h2>설문 진행 상태</h2><label>이름<input name="name" required></label><button id="nsv_page_control_next" type="button">다음</button>`;
 const second = `<h2>설문 진행 상태</h2><span>2/2</span><label>휴대폰 번호<input name="phone" required></label><fieldset><legend>개인정보 수집 및 이용 동의</legend><p>전화번호를 경품 발송에 이용하고 당첨자 발표 후 1주일 보관합니다. 제공받는 자: 가상 주최자</p><label><input type="radio" name="consent" value="yes" required>동의합니다</label><label><input type="radio" name="consent" value="no">동의하지 않습니다</label></fieldset><button id="nsv_page_control_prev" type="button">이전</button><button id="nsv_page_control_submit" type="button">제출</button>`;
-for (const scenario of ['fresh', 'legacy-live', 'restart'] as const)
+for (const scenario of ['fresh', 'legacy-live', 'restart', 'optional-final'] as const)
   test(`Naver ${scenario}: hidden progress Next, one phone on final page, dashboard consent and only one submitted POST`, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ssal-naver-next-'));
     const app = await createApp({ dir, port: 0, headless: true });
     app.scheduler.stop();
+    const lastPage =
+      scenario === 'optional-final'
+        ? second.replaceAll(' required', '').replace('2/2', '4/4')
+        : second;
     let posts = 0,
       delayedFirstPage = false;
     const config = {
@@ -75,7 +81,7 @@ for (const scenario of ['fresh', 'legacy-live', 'restart'] as const)
         else
           await r.fulfill({
             contentType: 'text/html; charset=utf-8',
-            body: `<title>고정 가상 폼</title><main>${delayedFirstPage ? '' : first}</main><script>let name='';const main=document.querySelector('main');${delayedFirstPage ? `setTimeout(()=>{main.innerHTML=${JSON.stringify(first)}},250);` : ''}document.addEventListener('click',async e=>{if(e.target.id==='nsv_page_control_next'){name=document.querySelector('[name=name]').value;main.innerHTML=${JSON.stringify(second)}}if(e.target.id==='nsv_page_control_submit'){await fetch(${JSON.stringify(target)},{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:[{questionId:1,value:name},{questionId:2,value:document.querySelector('[name=phone]').value},{questionId:3,value:'yes'}],taToken:'private-token'})});main.innerHTML='<p>답변이 제출되었습니다.</p>'}})</script>`,
+            body: `<title>고정 가상 폼</title><main>${delayedFirstPage ? '' : first}</main><script>let name='';const main=document.querySelector('main');${delayedFirstPage ? `setTimeout(()=>{main.innerHTML=${JSON.stringify(first)}},250);` : ''}document.addEventListener('click',async e=>{if(e.target.id==='nsv_page_control_next'){name=document.querySelector('[name=name]').value;main.innerHTML=${JSON.stringify(lastPage)}}if(e.target.id==='nsv_page_control_submit'){await fetch(${JSON.stringify(target)},{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:[{questionId:1,value:name},{questionId:2,value:document.querySelector('[name=phone]').value},{questionId:3,value:'yes'}],taToken:'private-token'})});main.innerHTML='<p>답변이 제출되었습니다.</p>'}})</script>`,
           });
       });
     }
@@ -98,7 +104,7 @@ for (const scenario of ['fresh', 'legacy-live', 'restart'] as const)
       assert.equal(firstView.buttons[0]!.providerControl, 'naver-next');
       const before = await app.browser.observe(true);
       assert.ok(!before.text.includes('1/2'));
-      if (scenario !== 'fresh') {
+      if (scenario === 'legacy-live' || scenario === 'restart') {
         await app.browser.page!.locator('[name=name]').fill(config.profile.name);
         await app.browser.page!.locator('#nsv_page_control_next').click();
         j.uncertain = true;
@@ -172,6 +178,12 @@ for (const scenario of ['fresh', 'legacy-live', 'restart'] as const)
       assert.equal(current.autonomy!.inbox!.items.length, 1);
       assert.equal(posts, 0);
       assert.equal(current.continuations?.length, scenario === 'restart' ? 2 : 1);
+      if (scenario === 'optional-final') {
+        const finalView = (await inspectForm(app.browser.page!)).view;
+        assert.ok(finalView.questions.length > 0 && finalView.questions.every((q) => !q.required));
+        assert.equal(current.continuations?.at(-1)?.page, 4);
+        assert.equal(current.history.filter((h) => h.action === 'form_batch').length, 1);
+      }
       const pending = current.autonomy!.inbox!;
       await inbox({
         inboxId: pending.id,
@@ -231,6 +243,108 @@ test('Naver control identity is restricted to its exact response page, unique DO
       assert.ok(
         (await inspectForm(app.browser.page!)).view.buttons.every((b) => !b.providerControl),
       );
+    }
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Naver counter alone cannot clear a pending Next on an unverified optional section', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ssal-naver-optional-'));
+  const app = await createApp({ dir, port: 0, headless: true });
+  app.scheduler.stop();
+  const back = '<button id="nsv_page_control_prev" type="button">이전</button>';
+  const submit = '<button id="nsv_page_control_submit" type="button">제출</button>';
+  const question = '<label>다음에 다룰 주제<textarea></textarea></label>';
+  try {
+    await app.browser.open();
+    await app.browser.context!.route(url, (r) =>
+      r.fulfill({ contentType: 'text/html', body: '<main></main>' }),
+    );
+    await app.browser.navigate(url);
+    const page = app.browser.page!;
+    for (const scenario of [
+      'same question',
+      'same page',
+      'no back',
+      'no question',
+      'different form',
+      'unidentified submit',
+      'pending capture',
+      'post observed',
+      'legacy intent',
+      'middle with prior counter',
+      'middle without prior counter',
+    ]) {
+      const middle = scenario.startsWith('middle');
+      const accepted = scenario === 'middle with prior counter';
+      const j = {
+        id: randomUUID(),
+        currentUrl: url,
+        steps: 0,
+        maxSteps: 4,
+        history: [],
+        intent: {
+          kind: 'step',
+          at: Date.now(),
+          url,
+          providerControl: scenario === 'legacy intent' ? undefined : 'naver-next',
+          controlLabel: '다음',
+          progress:
+            scenario === 'middle without prior counter' ? undefined : { current: 2, total: 4 },
+          beforeText: scenario === 'same question' ? '다음에 다룰 주제\n다음' : '앞 문항\n다음',
+        },
+      } as unknown as Job;
+      beginFormAction(j);
+      j.receiptCapture = {
+        intentHash: hash(j.intent),
+        requests: 0,
+        settled: scenario !== 'pending capture',
+        diagnostics: {
+          observedPosts: scenario === 'post observed' ? 1 : 0,
+          matchedRequests: 0,
+          responses: 0,
+          rejected: {},
+          popups: 0,
+          navigations: 0,
+          pageClosed: false,
+        },
+      };
+      const html = [
+        '<h2>설문 진행 상태</h2><p>' +
+          (scenario === 'same page' ? '2/4' : middle ? '3/4' : '4/4') +
+          '</p>',
+        scenario === 'no question' ? '' : question,
+        scenario === 'no back' ? '' : back,
+        middle
+          ? '<button id="nsv_page_control_next" type="button">다음</button>'
+          : scenario === 'unidentified submit'
+            ? '<button type="button">제출</button>'
+            : submit,
+      ].join('');
+      await page.locator('main').evaluate((el, html) => {
+        el.innerHTML = html;
+      }, html);
+      app.browser.ownerJobId = j.id;
+      const o = await app.browser.observe(true);
+      if (scenario === 'different form') o.url = url + 'other';
+      const { view } = await inspectForm(page);
+      assert.equal(
+        await verifyPageTransition(
+          app.store,
+          app.browser,
+          app.runner.model,
+          j,
+          o,
+          view,
+          new AbortController().signal,
+        ),
+        accepted,
+        scenario,
+      );
+      assert.equal(j.intent?.kind, accepted ? undefined : 'step', scenario);
+      assert.equal(j.formExecution?.pages.length, accepted ? 1 : 0, scenario);
     }
   } finally {
     await app.close();

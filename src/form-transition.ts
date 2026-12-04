@@ -57,6 +57,15 @@ export async function verifyPageTransition(
     return false;
   }
   if (await verifyNaverContinuation(store, browser, job, o, view)) return true;
+  if (
+    job.intent?.kind === 'step' &&
+    new URL(job.intent.url).hostname === 'form.naver.com' &&
+    !view.questions.some((q) => q.required)
+  ) {
+    // A bare counter must not override missing optional-section or transport evidence.
+    if (flow.transition) flow.transition.reason = 'naver_optional_section_unverified';
+    return false;
+  }
   // Native counters are sufficient only for a recorded Next in the same form.
   const i = job.intent,
     p = pageProgress(o.text, o.url);

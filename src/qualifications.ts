@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { ServiceError } from './auth.js';
 import { settings } from './autonomy.js';
+import { ageKey, checkAge, currentAge, isAgeCondition, seoulDay } from './age-eligibility.js';
 import { observedQuote } from './evidence.js';
 import { instagramTarget } from './instagram.js';
 import { canonicalUrl, type EventRecord, type Store } from './store.js';
@@ -11,6 +12,17 @@ type Answer = z.infer<typeof answer>;
 export const QualificationProfileSchema = z
   .object({
     adult: answer.default('unknown'),
+    birthDate: z
+      .union([
+        z.iso
+          .date()
+          .refine(
+            (date) => date <= seoulDay(Date.now()) && !date.startsWith('0000'),
+            '생년월일을 확인하세요.',
+          ),
+        z.literal('').transform(() => undefined),
+      ])
+      .optional(),
     instagram: z
       .string()
       .trim()
@@ -31,7 +43,7 @@ export type QualificationProfile = z.infer<typeof QualificationProfileSchema>;
 export const qualificationProfile = (store: Store) =>
   QualificationProfileSchema.parse(store.settings('qualificationProfile', {}));
 
-type Kind = 'adult' | 'account' | 'public' | 'service' | 'follower' | 'course';
+type Kind = 'adult' | 'age' | 'account' | 'public' | 'service' | 'follower' | 'course';
 type Check = {
   kind: Kind;
   label: string;
@@ -49,6 +61,7 @@ export function participantConditions(
   store: Store,
   event: EventRecord,
   profile = qualificationProfile(store),
+  now = Date.now(),
 ) {
   const checks: Check[] = [];
   const handled = new Set<NonNullable<EventRecord['eligibility']>[number]>();
@@ -89,7 +102,7 @@ export function participantConditions(
         needsAccount: accountBound && !profile.instagram,
         account: accountBound ? profile.instagram : undefined,
         label,
-        basis,
+        basis: kind === 'age' && saved ? '이 행사에서 직접 확인' : basis,
         quote,
         id,
         scope,
@@ -105,6 +118,24 @@ export function participantConditions(
       .replace(/^\d+[.)]\s*/, '')
       .replace(/[.!]$/, '');
     let added = false;
+    if (isAgeCondition(condition)) {
+      const facts = store.settings<{ facts?: { key: string; value: string }[] }>(
+        'selectionPolicy',
+        {},
+      ).facts;
+      const fact = facts?.find((f) => f.key === key) || facts?.find((f) => ageKey(f.key));
+      const result = checkAge(
+        acceptedValues,
+        quote,
+        {
+          band: settings(store).profile.ageRange,
+          birthDate: profile.birthDate,
+          fact: fact?.value,
+        },
+        now,
+      );
+      added = add('age', acceptedValues.join(' 또는 '), quote, result.value, result.basis);
+    }
     if (
       key === 'adult' &&
       accepted === '성인' &&
@@ -121,13 +152,19 @@ export function participantConditions(
       const band = settings(store).profile.ageRange.trim();
       const useBand =
         declared === 'unknown' && /^(?:만\s*)?[2-9]0대(?:\s*(?:초반|중반|후반|이상))?$/.test(band);
+      const age = profile.birthDate ? currentAge(profile.birthDate, now) : undefined;
+      // A generic adult-only notice does not specify its exact age cutoff.
+      const adultFromDate = age !== undefined && age >= 20;
+      const fromAge = declared === 'unknown' && (age !== undefined ? adultFromDate : useBand);
       added = add(
         'adult',
         '성인만 참여',
         quote,
-        useBand ? 'yes' : declared,
-        useBand
-          ? '저장된 연령대'
+        fromAge ? 'yes' : declared,
+        fromAge
+          ? age !== undefined
+            ? '저장된 생년월일로 계산한 만 나이'
+            : '저장된 연령대'
           : previous && profile.adult === 'unknown'
             ? '운영 탭의 자격'
             : undefined,
@@ -210,6 +247,13 @@ export function participantConditions(
     return parts.every((part) =>
       checks.some((c) => {
         switch (c.kind) {
+          case 'age':
+            return (
+              part === c.label ||
+              part === c.label + ' 여부' ||
+              part === '연령 조건' ||
+              part === '연령 자격'
+            );
           case 'adult':
             return part === '성인 여부';
           case 'account':

@@ -174,3 +174,97 @@ test('event-only course and period-dependent follower checks do not cross accoun
     /cannot_review_started_event/,
   );
 });
+
+test('age aliases resolve from an existing decade, preserving source and other eligibility checks', (t) => {
+  const { store, e } = fixture(t);
+  store.setSettings('autonomy', { profile: { ageRange: '30대' }, policy: {}, revision: 'r' });
+  const assess = (key: string, values: string[], quote: string, blockers: string[] = []) =>
+    evaluateCandidate(store, {
+      ...e,
+      eligibility: [{ key, quote, acceptedValues: values }],
+      blockers,
+      sourceEvidence: [{ ...e.sourceEvidence![0]!, text: quote }],
+    });
+  const notices = [
+    '본 설문은 만 14세 이상만 참여하실 수 있습니다.',
+    '※ 본 설문조사는 개인정보 보호법 제22조의2에 따라 만 14세 이상을 대상으로 진행됩니다. 만 14세 미만은 참여가 제한됩니다.',
+    '[필수] 만 14세 이상 확인\n저는 만 14세 이상입니다.',
+  ];
+  for (const quote of notices) {
+    const a = assess('age', ['만 14세 이상'], quote, ['만 14세 이상 여부 확인 필요']);
+    assert.equal(a.state, 'eligible');
+    assert.equal(a.conditions[0]?.basis, '저장된 연령대');
+  }
+  for (const key of ['ageRange', '연령대', 'age_range', '나이'])
+    assert.equal(assess(key, ['19~39세'], '참여 대상은 19~39세입니다.').state, 'eligible');
+  assert.equal(
+    assess('age', ['20대', '30대'], '참가 대상은 20대 또는 30대입니다.').state,
+    'eligible',
+  );
+  assert.equal(assess('age', ['만 30세 미만'], '만 30세 미만 응모 가능').state, 'excluded');
+  assert.equal(assess('age', ['만 35세 이상'], '만 35세 이상 응모 가능').state, 'review');
+  assert.equal(
+    assess('age', ['만 14세 이상'], notices[0]!, ['별도 구독 자격 미확인']).state,
+    'review',
+  );
+  assert.equal(
+    assess('adult', ['만 19세 이상'], '만 19세 이상 만화인을 대상으로 진행됩니다.', [
+      '만화인 자격 미확인',
+    ]).conditions[0]?.value,
+    'yes',
+  );
+  for (const quote of [
+    '만 14세 이상 20세 이하만 참여 가능',
+    '만 14세 이상은 참여할 수 없습니다',
+    '보호자가 만 14세 이상',
+    '마감일 기준 만 14세 이상',
+    '만 114세 이상만 가능',
+  ])
+    assert.equal(assess('age', ['만 14세 이상'], quote).state, 'review', quote);
+  assert.equal(assess('age', ['30대'], '30대 초반만 참여할 수 있습니다.').state, 'review');
+  const foreign = {
+    ...e,
+    blockers: [],
+    eligibility: [{ key: 'age', quote: notices[0]!, acceptedValues: ['만 14세 이상'] }],
+    sourceEvidence: [
+      { ...e.sourceEvidence![0]!, url: 'https://example.net/unrelated', text: notices[0]! },
+    ],
+  };
+  assert.equal(evaluateCandidate(store, foreign).state, 'review');
+  store.setSettings('selectionPolicy', { facts: [{ key: 'age', value: '25~34세' }] });
+  assert.equal(
+    assess('age', ['30대', '20대'], '20대 또는 30대만 참여 가능합니다.').state,
+    'eligible',
+  );
+  store.setSettings('selectionPolicy', { facts: [{ key: 'age', value: '조건 확인 중' }] });
+  assert.equal(assess('age', ['만 14세 이상'], notices[0]!).state, 'review');
+});
+
+test('birth date is optional and local; eligibility changes on the birthday in Seoul', (t) => {
+  const { store, e } = fixture(t);
+  const quote = '만 35세 이상만 참여 가능합니다.';
+  const event = {
+    ...e,
+    blockers: [],
+    eligibility: [{ key: 'age', quote, acceptedValues: ['만 35세 이상'] }],
+    sourceEvidence: [{ ...e.sourceEvidence![0]!, text: quote }],
+  };
+  const before = Date.parse('2026-12-03T14:59:59Z'),
+    after = before + 1000;
+  store.setSettings('autonomy', { profile: { ageRange: '30대' }, policy: {}, revision: 'r' });
+  const decide = (now: number) => evaluateCandidate(store, event, now);
+  const pending = decide(before);
+  assert.equal(pending.state, 'review');
+  saveEventQualifications(store, event, {
+    answers: [{ id: pending.conditions[0]!.id, value: 'yes' }],
+  });
+  assert.equal(decide(before).state, 'eligible');
+  const birthDate = '1991-12-04';
+  store.setSettings('qualificationProfile', QualificationProfileSchema.parse({ birthDate }));
+  assert.equal(decide(before).state, 'excluded');
+  assert.equal(decide(after).state, 'eligible');
+  assert.doesNotMatch(JSON.stringify(decide(after)), new RegExp(birthDate));
+  for (const invalid of ['2025-02-29', '2035-01-01', '1991-2-4', '0000-01-01'])
+    assert.equal(QualificationProfileSchema.safeParse({ birthDate: invalid }).success, false);
+  assert.equal(QualificationProfileSchema.parse({ birthDate: '' }).birthDate, undefined);
+});

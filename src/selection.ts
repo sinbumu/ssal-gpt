@@ -8,6 +8,7 @@ import { connectionReady, siteFor } from './connections.js';
 
 import { microsoftFormId } from './microsoft-forms.js';
 import { participantConditions, qualificationProfile } from './qualifications.js';
+import { isAgeCondition } from './age-eligibility.js';
 
 const SelectionFields = z
   .object({
@@ -125,8 +126,6 @@ const PROFILE_QUALIFICATION_KEYS: Record<string, keyof Profile> = {
   거주지역: 'region',
   지역: 'region',
   region: 'region',
-  연령대: 'ageRange',
-  ageRange: 'ageRange',
   직업: 'occupation',
   occupation: 'occupation',
 };
@@ -158,7 +157,7 @@ export function evaluateCandidate(
   };
   if (deadlineState(e, now) !== 'available') reject('접수 가능 기간 확인 필요', true);
   if (e.startsAt && Date.parse(e.startsAt) > now) reject('아직 접수 시작 전');
-  const participation = participantConditions(store, e);
+  const participation = participantConditions(store, e, undefined, now);
   const unmet = participation.checks.filter((c) => c.value !== 'yes');
   for (const c of unmet)
     reject(
@@ -170,6 +169,10 @@ export function evaluateCandidate(
   if (e.effortMinutes > p.maxMinutes) reject('예상 시간이 설정 상한을 초과');
   for (const condition of e.eligibility || []) {
     if (participation.handled.has(condition)) continue;
+    if (isAgeCondition(condition)) {
+      reject('참가 연령 조건의 원문 확인 필요', true);
+      continue;
+    }
     if (
       ['account_type', 'follower_status', 'system_user'].includes(condition.key) ||
       !e.sourceEvidence?.some((s) => observedQuote(s.text, condition.quote))

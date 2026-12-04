@@ -1073,8 +1073,11 @@ $('autonomy-form').addEventListener('change', renderConsentSettings);
 const qualForm = $('qualification-profile');
 async function loadQualifications() {
   const p = await api('/api/qualification-profile');
-  for (const key of ['adult', 'instagram', 'publicAccount', 'eventAccount'])
-    qualForm.elements[key].value = p[key];
+  for (const key of ['adult', 'birthDate', 'instagram', 'publicAccount', 'eventAccount'])
+    qualForm.elements[key].value = p[key] ?? '';
+  qualForm.elements.birthDate.max = new Date().toLocaleDateString('sv-SE', {
+    timeZone: 'Asia/Seoul',
+  });
   qualForm.elements.services.value = p.services.join('\n');
   qualForm.querySelector('button[type=submit]').disabled = false;
 }

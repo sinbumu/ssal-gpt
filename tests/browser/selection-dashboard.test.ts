@@ -367,3 +367,71 @@ test('saved eligibility profile and per-event answers update an existing card wi
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('existing candidate cards use the saved decade and update when an optional birth date is saved or cleared', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ssal-age-ui-'));
+  const app = await createApp({ dir, port: 0, headless: true });
+  app.scheduler.stop();
+  const ui = await chromium.launch({ headless: true });
+  try {
+    app.store.setSettings('autonomy', {
+      profile: { ageRange: '30대' },
+      policy: {},
+      revision: 'fixture',
+    });
+    for (const min of [14, 35]) {
+      const url = 'https://form.naver.com/response/example' + min;
+      const age = '만 ' + min + '세 이상',
+        quote = '본 설문은 ' + age + '만 참여 가능합니다.';
+      app.store.record(
+        {
+          title: '가상 ' + min + '세 조사',
+          organizer: '합성',
+          entryUrl: url,
+          deadline: '2099-11-23T00:00:00Z',
+          prize: '커피',
+          winners: 1,
+          requirements: ['설문'],
+          blockers: [],
+          eligibility: [{ key: 'age', acceptedValues: [age], quote }],
+          effortMinutes: 1,
+          evidenceQuote: quote,
+          evidenceKind: 'text',
+        },
+        url,
+        'fixture',
+        'fixture.png',
+        {
+          sourceEvidence: [
+            { id: 'a', url, text: quote, title: '가상', observedAt: 1, screenshot: 'fixture.png' },
+          ],
+        },
+      );
+    }
+    const page = await ui.newPage();
+    await page.goto(app.origin);
+    const card14 = page.locator('.event-card').filter({ hasText: '가상 14세 조사' });
+    const card35 = page.locator('.event-card').filter({ hasText: '가상 35세 조사' });
+    await card14.getByText(/만 14세 이상 · 충족/).waitFor();
+    await card35.getByText(/만 35세 이상 · 미확인/).waitFor();
+    const form = page.locator('#qualification-profile');
+    const field = form.locator('[name=birthDate]');
+    const save = form.getByRole('button', { name: '참가 자격 저장' });
+    await field.fill('1980-01-12');
+    await save.click();
+    await card35.getByText(/만 35세 이상 · 충족/).waitFor();
+    await page.reload();
+    await page.locator('#qualification-profile button:enabled').waitFor();
+    assert.equal(await field.inputValue(), '1980-01-12');
+    assert.doesNotMatch(await card35.innerText(), /1980-01-12/);
+    await field.fill('');
+    await save.click();
+    await card35.getByText(/만 35세 이상 · 미확인/).waitFor();
+    await card14.getByText(/만 14세 이상 · 충족/).waitFor();
+    assert.equal(app.store.jobs().length, 0);
+  } finally {
+    await ui.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

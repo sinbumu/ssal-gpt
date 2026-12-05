@@ -202,6 +202,7 @@ export async function inspectForm(page: Page) {
       kind: 'text' | 'radio' | 'checkbox' | 'select' | 'file' | 'rank';
       required: boolean;
       multiple: boolean;
+      maxLength?: number;
       options: { label: string; value: string }[];
       indices: number[];
       form: number;
@@ -653,6 +654,15 @@ export async function inspectForm(page: Page) {
         count > 0 && count <= options.length && (countGuide?.[1] || countGuide?.[3])
           ? { min: countGuide?.[3] ? count : undefined, max: count }
           : undefined;
+      const nativeLimit =
+        (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && el.maxLength >= 0
+          ? el.maxLength
+          : undefined;
+      // This Naver widget clips input in its change handler without setting maxlength.
+      const naverShort =
+        location.origin === 'https://form.naver.com' &&
+        /^\/response\/[A-Za-z0-9_-]{5,100}\/?$/.test(location.pathname) &&
+        el.matches('textarea.nsv_survey_question_short_answer.nsv_survey_question_input_text');
       groups.push({
         label: questionLabel,
         material: definitions.material(fieldset || (localText ? localBlock : undefined)),
@@ -694,6 +704,7 @@ export async function inspectForm(page: Page) {
           .join('\n')
           .slice(0, 3000),
         kind,
+        maxLength: naverShort ? Math.min(nativeLimit ?? 100, 100) : nativeLimit,
         required:
           group.some((e) => e.required || e.getAttribute('aria-required') === 'true') ||
           fieldset?.getAttribute('aria-required') === 'true' ||
@@ -1026,10 +1037,7 @@ export async function inspectForm(page: Page) {
       required: g.required,
       multiple: g.multiple,
       picker: g.custom === 'picker' || undefined,
-      maxLength:
-        g.kind === 'text' && raw.constraints[i]?.[0]?.[3] != null
-          ? Number(raw.constraints[i]![0]![3])
-          : undefined,
+      maxLength: g.kind === 'text' ? g.maxLength : undefined,
       maxChoices: g.multiple
         ? g.choiceBounds?.max ||
           Number((g.label + ' ' + g.description).match(/(?:최대|max(?:imum)?)\s*(\d+)/i)?.[1]) ||

@@ -17,6 +17,52 @@ import {
 import { ServiceError } from '../../src/auth.js';
 import { errorNotice } from '../../src/job-notice.js';
 
+test('Naver short answers enforce the widget limit before filling and return oversized approvals to review', async () => {
+  const firstSentence = '가'.repeat(46) + '.';
+  const original = firstSentence + ' ' + '나'.repeat(71) + '.';
+  const html =
+    '<label>다음 주제 제안<textarea class="nsv_survey_question_short_answer nsv_survey_question_input_text" oninput="this.value=this.value.slice(0,100)"></textarea></label><button>제출</button>';
+  await fixture(
+    html,
+    async (page) => {
+      const control = page.locator('textarea');
+      await control.fill(original);
+      assert.equal(await control.inputValue(), original.slice(0, 100));
+      const { view } = await inspectForm(page);
+      const q = view.questions[0]!;
+      assert.equal(q.maxLength, 100);
+      const a = createAutonomy(syntheticSettings, new URL(page.url()).origin);
+      a.overrides[q.signature] = [original];
+      const result = resolveAnswer(q, undefined, a, [], '');
+      assert.equal(result.answer, undefined);
+      assert.deepEqual(result.recommendation, [firstSentence]);
+      assert.deepEqual(a.overrides[q.signature], [original]);
+      const apply = (value: string) =>
+        applyAnswers(
+          page,
+          view,
+          new Map([[q.id, [value]]]),
+          () => {},
+          new AbortController().signal,
+        );
+      await assert.rejects(apply(original), /invalid_form_answer/);
+      await apply(firstSentence);
+      assert.equal(await control.inputValue(), firstSentence);
+      await control.evaluate((e) => e.setAttribute('maxlength', '24'));
+      assert.equal((await inspectForm(page)).view.questions[0]!.maxLength, 24);
+      await control.evaluate((e) => {
+        e.removeAttribute('maxlength');
+        e.classList.remove('nsv_survey_question_short_answer');
+      });
+      assert.equal((await inspectForm(page)).view.questions[0]!.maxLength, undefined);
+    },
+    'https://form.naver.com/response/synthetic',
+  );
+  await fixture(html, async (page) => {
+    assert.equal((await inspectForm(page)).view.questions[0]!.maxLength, undefined);
+  });
+});
+
 async function fixture(
   html: string,
   run: (page: Page) => Promise<void>,

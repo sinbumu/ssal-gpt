@@ -466,10 +466,24 @@ export function resolveAnswer(
       q.kind === 'text' &&
       q.maxLength !== undefined &&
       (override[0]?.length || 0) > q.maxLength
-    )
+    ) {
+      // Offer complete sentences from the participant's own wording for review.
+      // Never turn a shortened answer into an approved override or split a sentence.
+      let excerpt = '';
+      if (textDraftEligible(q)) {
+        for (const { segment, index } of new Intl.Segmenter('ko', {
+          granularity: 'sentence',
+        }).segment(override[0]!)) {
+          const prefix = override[0]!.slice(0, index + segment.length).trim();
+          if (prefix.length > q.maxLength) break;
+          excerpt = prefix;
+        }
+      }
       return {
         source: `이전 답변은 ${override[0]!.length}자로, 사이트의 ${q.maxLength}자 제한에 맞게 다시 확인해야 합니다.`,
+        recommendation: excerpt ? [excerpt] : undefined,
       };
+    }
     const consent = isConsent && answer ? userConsentDecision(q, answer) : undefined;
     if (consent) recordConsent(state, q, consent, 'user');
     return { answer, source: 'user', consent };

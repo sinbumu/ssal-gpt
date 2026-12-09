@@ -914,3 +914,84 @@ test('last allocated public lookup is observed before closing without spending a
   assert.ok(job.autonomy!.evidence.some((e) => e.text.includes('사업체 42개')));
   assert.equal(app.browser.page, original);
 });
+
+for (const articleReadable of [true, false]) {
+  test(`blocked embedded article is reobserved with read-only enforcement (readable=${articleReadable})`, async (t) => {
+    const { app, job, original } = await fixture(t);
+    const shell = app.origin + '/demo/public-shell',
+      article = app.origin + '/demo/public-body';
+    const primary = app.origin + '/demo/alternative-public-source';
+    const evidence =
+      '공식 원문을 읽을 수 있는 자료입니다. 이 문장은 보이는 공개 페이지에서 읽은 자료의 근거를 나타냅니다.';
+    const search = 'https://search.naver.com/search.naver';
+    const queries: string[] = [];
+    await app.browser.context!.route(search + '**', (r) => {
+      queries.push(r.request().url());
+      return r.fulfill({
+        contentType: 'text/html; charset=utf-8',
+        body: `<h1>공개 자료 검색 결과</h1><a href="${shell}">첫 공식 자료</a><a href="${primary}">두 번째 공식 자료</a>`,
+      });
+    });
+    await app.browser.context!.route(shell, (r) =>
+      r.fulfill({
+        contentType: 'text/html',
+        body: `<iframe style="position:fixed;inset:0;width:100%;height:100%" src="${article}"></iframe>`,
+      }),
+    );
+    await app.browser.context!.route(article, (r) =>
+      r.fulfill({
+        contentType: 'text/html; charset=utf-8',
+        body: `${articleReadable ? '<p>' + evidence + '</p>' : ''}<iframe name="sub"></iframe><form target="sub" method="post" action="/demo/blocked-write"></form><script>if(self===top) document.forms[0].submit()</script>`,
+      }),
+    );
+    await app.browser.context!.route(primary, (r) =>
+      r.fulfill({ contentType: 'text/html; charset=utf-8', body: '<p>' + evidence + '</p>' }),
+    );
+    let blocked = 0;
+    app.browser.context!.on('requestfailed', (r) => {
+      if (r.method() === 'POST' && r.url().endsWith('/blocked-write')) blocked++;
+    });
+    const model = {
+      async decide(_p: unknown, _i: unknown, c: any) {
+        const o = c.observation;
+        if (o.url.startsWith(search))
+          return {
+            step: {
+              action: 'navigate',
+              url: c.failedUrls.includes(shell) ? primary : shell,
+              observationId: o.id,
+              reason: '다른 공공 자료 확인',
+            },
+            inputTokens: 1,
+            outputTokens: 1,
+          };
+        assert.ok(o.text.includes(evidence));
+        return {
+          step: { action: 'done', observationId: o.id, reason: '공식 원문 확인' },
+          inputTokens: 1,
+          outputTokens: 1,
+        };
+      },
+    } as unknown as Model;
+    await researchQuestion(
+      app.store,
+      app.browser,
+      model,
+      job,
+      '가상 공공 자료',
+      new AbortController().signal,
+    );
+    assert.equal(blocked, 1);
+    assert.ok(
+      job.history.some(
+        (h) =>
+          h.action ===
+          (articleReadable ? 'research_frame_reobserved' : 'research_return_to_results'),
+      ),
+      JSON.stringify(job.history),
+    );
+    assert.equal(job.autonomy!.researchProgress!.stops.at(-1)!.code, 'research_evidence_review');
+    assert.equal(queries.length, articleReadable ? 1 : 2);
+    assert.equal(app.browser.page, original);
+  });
+}

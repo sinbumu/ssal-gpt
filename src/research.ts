@@ -1,7 +1,7 @@
 import type { Browser } from './browser.js';
 import type { ModelClient } from './model.js';
 import type { Job, Store } from './store.js';
-import { collectEvidence, searchUrl } from './evidence.js';
+import { collectEvidence, searchPage, searchUrl } from './evidence.js';
 import {
   publicResearchQuestion,
   redactContext,
@@ -68,6 +68,7 @@ export async function researchQuestion(
         sourceIds: [] as string[],
       }
     : undefined;
+  const previousAttempt = q && state.questionResearch?.findLast((a) => a.signature === q.signature);
   if (attempt) state.questionResearch = [...(state.questionResearch || []), attempt].slice(-80);
   const researchUrls = new Set<string>();
   let phase = 'navigation',
@@ -135,9 +136,25 @@ export async function researchQuestion(
     }
   });
   const initialSource = directSources()[0];
+  let initialResults = searchUrl(safeQuery, job.searchEngine || 'naver');
   if (!initialSource && !hintLink && repeatedSearch(progress.searches, safeQuery)) {
-    stop('research_repeated_query');
-    return [];
+    // An explicit retry of a blocked lookup may reopen its own observed search
+    // results to select another source. Repetition inside a run is still bounded.
+    const previousSearch =
+      previousAttempt?.stopCode === 'read_only_request_blocked' &&
+      state.evidence?.find((e) => {
+        if (!previousAttempt.sourceIds.includes(e.id) || !searchPage(e.url)) return false;
+        const params = new URL(e.url).searchParams;
+        return repeatedSearch(
+          [searchTerms(params.get('query') || params.get('q') || '')],
+          safeQuery,
+        );
+      });
+    if (!previousSearch) {
+      stop('research_repeated_query');
+      return [];
+    }
+    initialResults = previousSearch.url;
   }
   if (!initialSource && !hintLink)
     progress.searches = [...progress.searches, searchTerms(safeQuery)].slice(-50);
@@ -155,6 +172,8 @@ export async function researchQuestion(
   try {
     await browser.inReadOnlyTab(async () => {
       const attemptedMaps = new Set<string>();
+      const attemptedFrames = new Set<string>();
+      let lastSearchPage: string | undefined;
       let directHops = 0;
       const links = new Set<string>((progress.mapSources || []).map((s) => s.url));
       const directMap = async (from?: Awaited<ReturnType<Browser['observe']>>, improve = false) => {
@@ -199,7 +218,7 @@ export async function researchQuestion(
         }
       } else {
         try {
-          await browser.navigate(hintLink?.url || searchUrl(safeQuery, engine));
+          await browser.navigate(hintLink?.url || initialResults);
         } catch (error) {
           if (!(error instanceof ServiceError) || !(await directMap())) throw error;
         }
@@ -240,6 +259,7 @@ export async function researchQuestion(
           continue;
         }
         researchUrls.add(o.url);
+        if (searchPage(o.url)) lastSearchPage = o.url;
         state.evidence = collectEvidence(state.evidence || [], o);
         for (const e of o.elements) if (e.href) links.add(e.href);
         progress.mapSources = collectStatisticsSources(progress.mapSources || [], state.evidence);
@@ -252,13 +272,46 @@ export async function researchQuestion(
           const article = o.elements.find(
             (e) => e.tag === 'iframe' && e.href && e.width * e.height > (o.width * o.height) / 2,
           );
-          if (article?.href && !progress.failedUrls.includes(article.href)) {
-            await browser.act({
-              action: 'navigate',
-              url: article.href,
-              observationId: o.id,
-              reason: '관찰한 내장 본문 읽기',
-            });
+          if (
+            article?.href &&
+            !attemptedFrames.has(article.href) &&
+            !progress.failedUrls.includes(article.href)
+          ) {
+            attemptedFrames.add(article.href);
+            phase = 'embedded_article';
+            try {
+              await browser.act({
+                action: 'navigate',
+                url: article.href,
+                observationId: o.id,
+                reason: '관찰한 내장 본문 읽기',
+              });
+            } catch (error) {
+              if (!(error instanceof ServiceError) || error.code !== 'read_only_request_blocked')
+                throw error;
+              diagnose(error, 'reobserve');
+              const visible = await browser.observe(false, secrets);
+              if (visible.url === article.href && visible.text.trim().length >= 40) {
+                state.evidence = collectEvidence(state.evidence || [], visible);
+                researchUrls.add(visible.url);
+                record(
+                  'research_frame_reobserved',
+                  '차단 후 이미 열린 공개 본문을 다시 확인했습니다.',
+                  visible.url,
+                );
+              } else {
+                progress.failedUrls = [
+                  ...new Set([...progress.failedUrls, o.url, article.href]),
+                ].slice(-30);
+                if (!lastSearchPage) throw error;
+                await browser.navigate(lastSearchPage);
+                record(
+                  'research_return_to_results',
+                  '내장 본문을 읽을 수 없어 다른 원문을 찾도록 검색 결과로 돌아갑니다.',
+                  lastSearchPage,
+                );
+              }
+            }
             continue;
           }
           if (loadingWaits++ < 1) {

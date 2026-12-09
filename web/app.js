@@ -763,7 +763,11 @@ function renderJobBudget(j) {
   const progress = j.autonomy?.researchProgress;
   const research = progress?.calls || progress?.stops?.length ? progress : undefined;
   const stop = research?.stops?.at(-1)?.code;
+  const pendingReasons = (j.autonomy?.inbox?.items || []).flatMap((q) =>
+    q.blocker ? [q.blocker.reason] : [],
+  );
   const researchReason =
+    [...new Set(pendingReasons)].join(' ') ||
     {
       research_budget_reserved: '입력·검토에 필요한 판단 횟수를 남기고 조사를 중단했습니다.',
       research_allocation_used: '이 문항에 배분한 조사 횟수를 사용했습니다.',

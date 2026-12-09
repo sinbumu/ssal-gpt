@@ -106,6 +106,13 @@ export function knowledgeBlocker(job: Job, q: InboxItem) {
       attempt?.stopReason ||
       (
         {
+          read_only_request_blocked: '공개 원문을 여는 중 읽기 전용 모드가 요청을 차단했습니다.',
+          browser_navigation_timeout: '공개 자료 화면이 제한 시간 안에 열리지 않았습니다.',
+          browser_navigation_failed: '브라우저가 공개 자료 주소를 열지 못했습니다.',
+          research_evidence_review:
+            '원문을 읽었으나 이 문항의 답을 뒷받침하는 인용 구절을 검증하지 못했습니다.',
+          research_map_unavailable: '공식 지도에서 필요한 조회 화면을 열지 못했습니다.',
+          research_action_not_read_only: '제안된 조회 동작이 읽기 전용 범위를 벗어났습니다.',
           research_repeated_query: '같거나 유사한 검색이 반복되어 조사를 중단했습니다.',
           research_no_progress: '같은 화면을 다시 읽어도 새 정답 근거를 찾지 못했습니다.',
           research_engine_switch_limit: '검색 엔진 전환 한도에 도달했습니다.',

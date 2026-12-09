@@ -51,7 +51,9 @@ test('wire schema recursively requires every field, closes objects and preserves
     s.anyOf?.forEach(visit);
   }
   visit(stepToolParameters);
-  assert.equal(objects, 20);
+  assert.equal(objects, 22);
+  const formPoster = stepToolParameters.properties.answers.anyOf[0].items.properties.posterQuestion;
+  assert.deepEqual(stepToolParameters.properties.posterQuestion, formPoster);
   const entry = stepToolParameters.properties.candidate.anyOf[0].properties.entryType;
   assert.deepEqual(entry.anyOf[0].enum, ['survey', 'quiz', 'social', 'mixed', 'other']);
   assert.deepEqual(entry.anyOf[1], { type: 'null' });

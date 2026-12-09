@@ -95,7 +95,14 @@ test('research causes are question-scoped and legacy limits do not become person
   ];
   const item = { ...question, category: 'knowledge' as const, reason: 'answer_required' };
   assert.equal(knowledgeBlocker(job, item)?.kind, 'technical');
-  assert.equal(knowledgeBlocker(job, item)?.code, 'statistics_region_unverified');
+  assert.equal(knowledgeBlocker(job, item)?.code, 'research_rejection_limit');
+  state.questionResearch[0]!.lastError = 'stale_observation';
+  state.questionResearch[0]!.stopCode = 'research_repeated_query';
+  assert.equal(knowledgeBlocker(job, item)?.kind, 'evidence');
+  assert.match(knowledgeBlocker(job, item)!.reason, /검색이 반복/);
+  state.questionResearch[0]!.stopCode = 'research_controls_or_evidence_unavailable';
+  state.questionResearch[0]!.stopReason = '두 번째 문제의 원문이 없습니다.';
+  assert.equal(knowledgeBlocker(job, item)?.reason, '두 번째 문제의 원문이 없습니다.');
   assert.equal(knowledgeBlocker(job, { ...item, category: 'fact' }), undefined);
   state.questionResearch = [];
   state.researchProgress = { calls: 26, capacity: 26, searches: [], failedUrls: [], stops: [] };

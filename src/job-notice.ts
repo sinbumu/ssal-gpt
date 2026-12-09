@@ -389,7 +389,7 @@ export function jobNotice(job: Job, verifyingReceiptId?: string): JobNotice | un
         : budget
           ? '정답 조사 중단 · 배정 한도 소진'
           : '정답 조사 중단 · 근거 부족',
-      reason: `공개 퀴즈 ${knowledgeStops.length}개의 답안을 준비하지 못했습니다. 개인 답변·동의 요청과 구분해 표시합니다.`,
+      reason: [...new Set(knowledgeStops.map((b) => b.reason))].join(' '),
       code: (technical || budget || knowledgeStops[0])!.code,
       phase: 'knowledge_research',
       nextAction:

@@ -368,3 +368,72 @@ test('failed lookup records its own cause and keeps solved questions without inp
   assert.equal(publicJob.autonomy.knowledgeSummary.length, 2);
   assert.equal(publicJob.autonomy.inbox.items[0].blocker.calls, 1);
 });
+
+test('each image-only quiz takes its own poster text to the public lookup without treating it as verified evidence', async (t) => {
+  const { app, job } = await fixture(t);
+  const quizText = [
+    '구름 관측소는 어느 해에 문을 열었나요?',
+    '호수 탐사선이 첫 항해를 한 곳은 어디인가요?',
+  ];
+  const keywords = ['구름 관측소', '호수 탐사선'];
+  const poster =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="500" height="100">' +
+    quizText.map((s, i) => `<text x="0" y="${25 + i * 40}">Q${i + 1}. ${s}</text>`).join('') +
+    '</svg>';
+  const form =
+    `<img alt="" src="data:image/svg+xml,${encodeURIComponent(poster)}"><form method="post">` +
+    quizText
+      .map((_, i) => `<label>이미지 속 ${i + 1}번 퀴즈의 정답<input required name="q${i}"></label>`)
+      .join('') +
+    '<button>제출</button></form>';
+  await app.browser.context!.route(job.startUrl, (r) =>
+    r.fulfill({ contentType: 'text/html; charset=utf-8', body: form }),
+  );
+  const queries: string[] = [];
+  await app.browser.context!.route('https://search.naver.com/**', (r) => {
+    queries.push(new URL(r.request().url()).searchParams.get('query') || '');
+    return r.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: '<main>예시 검색 화면에 공식 자료가 없습니다.</main>',
+    });
+  });
+  await app.browser.navigate(job.startUrl);
+  app.browser.ownerJobId = job.id;
+  const lookedUp: string[] = [];
+  app.runner.model.decide = (async (_p, _i, c: any, image) => {
+    const base = { observationId: c.observation.id, reason: '공개 원문 없음' };
+    if (c.form) {
+      assert.ok(image);
+      return {
+        inputTokens: 1,
+        outputTokens: 1,
+        step: {
+          ...base,
+          action: 'form_plan',
+          buttonId: c.form.buttons[0].id,
+          answers: c.form.questions.map((q: Question, i: number) => ({
+            questionId: q.id,
+            category: 'knowledge',
+            source: 'unknown',
+            reason: '공개 근거 필요',
+            posterQuestion: { text: quizText[i], keywords: [keywords[i], '원문에없는단어'] },
+          })),
+        },
+      };
+    }
+    lookedUp.push(c.posterQuestion);
+    return { inputTokens: 1, outputTokens: 1, step: { ...base, action: 'needs_user' } };
+  }) as typeof app.runner.model.decide;
+  app.store.saveJob(job);
+  app.runner.start(job.id);
+  await app.runner.finished();
+  const saved = app.store.job(job.id)!;
+  assert.deepEqual(lookedUp, quizText);
+  assert.deepEqual(queries, keywords);
+  assert.deepEqual(
+    saved.autonomy!.questionResearch!.map((r) => r.posterQuestion),
+    quizText,
+  );
+  assert.equal(saved.autonomy!.metrics.fields, 0);
+  assert.equal(saved.autonomy!.inbox!.items.length, 2);
+});

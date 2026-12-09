@@ -1,7 +1,7 @@
 import { DmAssessmentSchema } from './instagram-dm.js';
 import { z } from 'zod';
 import { Auth, ServiceError, type ProviderChoice } from './auth.js';
-import { AnswerPlanSchema } from './autonomy.js';
+import { AnswerPlanSchema, PosterQuestionSchema } from './autonomy.js';
 import { TaskSpecSchema } from './tasks.js';
 import { WinnerNoticeSchema } from './notifications.js';
 import { CommentPlanSchema } from './comment-content.js';
@@ -109,6 +109,7 @@ export const StepSchema = z
     searchEngine: z.enum(['naver', 'google']).optional(),
     skipCategory: z.enum(['ended', 'requirements', 'access', 'restricted', 'other']).optional(),
     questionId: z.string().optional(),
+    posterQuestion: PosterQuestionSchema.optional(),
     dmAssessment: DmAssessmentSchema.optional(),
     resultKind: z.enum(['announced', 'pending', 'unavailable']).optional(),
     receiptKind: z.enum(['accepted', 'already_participated', 'not_confirmed']).optional(),

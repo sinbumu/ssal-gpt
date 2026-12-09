@@ -85,27 +85,42 @@ export function knowledgeBlocker(job: Job, q: InboxItem) {
   const attempt = job.autonomy?.questionResearch?.findLast((a) => a.signature === q.signature);
   const legacy = !attempt && job.autonomy?.researched?.includes(q.signature);
   const code =
-    attempt?.lastError ||
     attempt?.stopCode ||
+    attempt?.lastError ||
     (legacy ? job.autonomy?.researchProgress?.stops.at(-1)?.code : undefined) ||
     (researchBudget(job).remaining === 0
       ? 'research_budget_reserved'
       : 'knowledge_evidence_missing');
   const budget = /budget|allocation/.test(code);
   const technical =
-    /rejection|controls|read_only|navigation|unavailable|stale|statistics_|observation|browser_error/.test(
-      code,
-    );
+    code === 'research_controls_or_evidence_unavailable'
+      ? attempt?.diagnostics?.at(-1)?.recovery === 'stopped' ||
+        /조회 (?:도구|버튼|컨트롤)|lookup controls?/i.test(attempt?.stopReason || '')
+      : /rejection|controls|read_only|navigation|unavailable|stale|statistics_|observation|browser_error/.test(
+          code,
+        );
   return {
     kind: budget ? 'budget' : technical ? 'technical' : 'evidence',
     code,
-    reason: budget
-      ? '정답 조사에 배정된 한도를 사용했습니다. 개인 답변이 필요한 문항은 아닙니다.'
-      : technical
-        ? '앱이 자료 조회 또는 결과 읽기를 끝내지 못했습니다. 사용자만 답할 수 있는 문항은 아닙니다.'
-        : code === 'verification_required_manual'
-          ? '조사 출처에 인증 화면이 나타나 정답 근거를 확보하지 못했습니다.'
-          : '정답을 뒷받침할 자료를 확보하지 못했습니다.',
+    reason:
+      attempt?.stopReason ||
+      (
+        {
+          research_repeated_query: '같거나 유사한 검색이 반복되어 조사를 중단했습니다.',
+          research_no_progress: '같은 화면을 다시 읽어도 새 정답 근거를 찾지 못했습니다.',
+          research_engine_switch_limit: '검색 엔진 전환 한도에 도달했습니다.',
+          research_controls_or_evidence_unavailable:
+            '공개 자료에서 답을 확인할 수 없어 조사를 중단했습니다.',
+          research_rejection_limit: '조회 동작이 거절되어 조사를 중단했습니다.',
+        } as Record<string, string>
+      )[code] ||
+      (budget
+        ? '정답 조사에 배정된 한도를 사용했습니다. 개인 답변이 필요한 문항은 아닙니다.'
+        : technical
+          ? '앱이 자료 조회 또는 결과 읽기를 끝내지 못했습니다. 사용자만 답할 수 있는 문항은 아닙니다.'
+          : code === 'verification_required_manual'
+            ? '조사 출처에 인증 화면이 나타나 정답 근거를 확보하지 못했습니다.'
+            : '정답을 뒷받침할 자료를 확보하지 못했습니다.'),
     planReason: job.autonomy?.plan?.answers.find((a) => a.questionId === q.id)?.reason,
     calls: attempt?.calls,
     diagnostic: attempt?.diagnostics?.at(-1),

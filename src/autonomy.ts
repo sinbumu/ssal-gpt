@@ -71,6 +71,13 @@ export type Question = {
   // Compatibility only for a provider's previously hashed validation chrome.
   legacySignatures?: string[];
 };
+export const PosterQuestionSchema = z
+  .object({
+    text: z.string().trim().min(1).max(700),
+    keywords: z.array(z.string().trim().min(1).max(60)).max(6),
+  })
+  .strict();
+export type PosterQuestion = z.infer<typeof PosterQuestionSchema>;
 export const AnswerPlanSchema = z
   .object({
     questionId: z.string(),
@@ -79,6 +86,7 @@ export const AnswerPlanSchema = z
     sourceId: z.string().optional(),
     answer: z.array(z.string().max(2000)).max(30).optional(),
     evidenceQuote: z.string().max(1000).optional(),
+    posterQuestion: PosterQuestionSchema.optional(),
     reason: z.string().max(300),
     consentAssessment: ConsentAssessmentSchema.optional(),
   })
@@ -139,6 +147,8 @@ export type AutonomyState = {
     finishedAt?: number;
     calls: number;
     stopCode?: string;
+    stopReason?: string;
+    posterQuestion?: string;
     lastError?: string;
     diagnostics?: import('./research-errors.js').ResearchDiagnostic[];
     sourceIds: string[];

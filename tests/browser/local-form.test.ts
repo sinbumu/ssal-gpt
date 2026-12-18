@@ -6,8 +6,13 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createApp } from '../../src/server.js';
 import { createAutonomy, syntheticSettings } from '../../src/autonomy.js';
-import { inspectForm } from '../../src/forms.js';
-import { holdLocalForm, releaseLocalForm } from '../../src/local-form.js';
+import { inspectForm, applyAnswers, advanceForm } from '../../src/forms.js';
+import {
+  holdLocalForm,
+  releaseLocalForm,
+  rememberLocalFields,
+  localFormReview,
+} from '../../src/local-form.js';
 import { armSubmissionConfirm } from '../../src/submission-confirm.js';
 import type { Job } from '../../src/store.js';
 
@@ -266,4 +271,50 @@ test('modal consent notices include their local terms; aggregate select-all is n
     await app.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('OX buttons carry the selected answer into a guarded application dialog, rejecting a changed answer', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ssal-ox-'));
+  const app = await createApp({ dir, port: 0, headless: true });
+  app.scheduler.stop();
+  t.after(async () => {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await app.browser.navigate(app.origin + '/demo/fixture');
+  const page = app.browser.page!;
+  await page.setContent(`<section id="quiz"><p class="q">가상 퀴즈: 해는 동쪽에서 뜬다</p>
+ <div role="group"><button type="button" class="opt" aria-pressed="false">O</button>
+ <button type="button" class="opt" aria-pressed="false">X</button></div>
+ <p class="hint-line">자료 안내</p><a href="/demo/hint">관련 힌트</a>
+ <button type="button" id="openApply">정답 응모하기 ›</button></section>
+ <div hidden id="applyModal" role="dialog" aria-modal="true">
+ <div role="radiogroup" aria-label="정답 선택"><label><input type="radio" name="ans" value="O">O</label><label><input type="radio" name="ans" value="X">X</label></div>
+ <label><input type="checkbox">개인정보 동의 [필수]</label><button type="button">응모하기</button></div>
+ <script>
+ const choices=[...document.querySelectorAll('.opt')];
+ choices.forEach((b,i)=>b.onclick=()=>{choices.forEach(c=>c.setAttribute('aria-pressed',String(c===b)));document.querySelectorAll('input')[i].checked=true;});
+ document.querySelector('#openApply').onclick=()=>document.querySelector('#applyModal').hidden=false;
+ </script>`);
+  const signal = new AbortController().signal;
+  const { view } = await inspectForm(page);
+  const q = view.questions[0]!;
+  assert.deepEqual(
+    q.options.map((o) => o.label),
+    ['O', 'X'],
+  );
+  assert.equal(q.material?.links[0]?.url, app.origin + '/demo/hint');
+  assert.ok(view.buttons[0]?.reveals);
+  await holdLocalForm(page);
+  await applyAnswers(page, view, new Map([[q.id, ['X']]]), () => {}, signal);
+  await rememberLocalFields(page, view);
+  await advanceForm(page, view, view.buttons[0]!.id, signal);
+  const dialog = (await inspectForm(page)).view;
+  assert.equal(dialog.dialog, view.buttons[0]!.reveals);
+  assert.equal(dialog.questions[0]?.signature, q.signature);
+  assert.equal(dialog.questions[1]?.required, true);
+  assert.equal(dialog.buttons[0]!.reveals, undefined);
+  await localFormReview(page);
+  await page.locator('input[value=O]').check();
+  await assert.rejects(localFormReview(page), /local_form_answers_changed/);
 });

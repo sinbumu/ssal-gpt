@@ -6,7 +6,7 @@ import { pendingFormStep } from './form-execution.js';
 
 export type ObservationDiagnostic = {
   at: number;
-  stage: 'ready' | 'controls' | 'text' | 'screenshot' | 'finalize';
+  stage: 'navigation' | 'ready' | 'controls' | 'text' | 'screenshot' | 'finalize';
   code: string;
   attempt: number;
   outcome: 'retrying' | 'recovered' | 'stopped';
@@ -51,6 +51,27 @@ export function errorNotice(error: unknown, phase: string, kind?: Job['kind']): 
     error instanceof ServiceError && /^[a-z0-9_:-]{1,150}$/.test(error.code)
       ? error.code
       : 'unclassified_error';
+  if (phase === 'form_navigation' && code.startsWith('browser_navigation_')) {
+    let reason = '응모 페이지를 열지 못했습니다. 브라우저가 세부 원인을 남기지 않았습니다.';
+    if (code.includes('name_not_resolved')) reason = '사이트 주소를 IP 주소로 변환하지 못했습니다.';
+    else if (/timeout|timed_out/.test(code))
+      reason = '응모 페이지에 연결하거나 문서를 불러오는 시간이 초과됐습니다.';
+    else if (/cert_|ssl_/.test(code))
+      reason = '사이트 보안 인증서 또는 암호화 연결을 확인할 수 없습니다.';
+    else if (code.includes('blocked')) reason = '브라우저에서 페이지 요청이 차단됐습니다.';
+    else if (code.includes('refused')) reason = '대상 서버가 연결을 거부했습니다.';
+    else if (code.includes('aborted')) reason = '브라우저가 페이지 이동을 취소했습니다.';
+    else if (code.includes('err_')) reason = '응모 페이지를 불러오는 도중 연결이 중단됐습니다.';
+    return {
+      category: 'technical',
+      title: '기술 오류 · 응모 페이지 접속 실패',
+      reason,
+      nextAction: '원문 주소가 열리는지 확인한 뒤 미제출 상태라면 새 화면에서 재개하세요.',
+      code,
+      phase,
+      at: Date.now(),
+    };
+  }
   if (code === 'server_is_overloaded' && phase === 'model' && kind === 'discover')
     return {
       category: 'normal',
@@ -346,6 +367,14 @@ export function jobNotice(job: Job, verifyingReceiptId?: string): JobNotice | un
         new ServiceError(job.stopReason.code),
         job.stopReason.phase || 'form_navigation',
       ),
+      at: job.stopReason.at,
+    };
+  if (
+    job.stopReason?.phase === 'form_navigation' &&
+    job.stopReason.code?.startsWith('browser_navigation_')
+  )
+    return {
+      ...errorNotice(new ServiceError(job.stopReason.code), 'form_navigation'),
       at: job.stopReason.at,
     };
   if (job.stopReason) return job.stopReason;

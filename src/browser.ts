@@ -560,18 +560,53 @@ export class Browser {
   invalidate() {
     this.latest = undefined;
   }
-  async navigate(raw: string) {
+  async navigate(raw: string, initialForm = false) {
     const url = await validateUrl(raw, this.demoOrigin);
     await this.open();
     this.invalidate();
-    try {
-      await this.page!.goto(url.toString(), { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    } catch (error) {
-      throw new ServiceError(
-        error instanceof Error && error.name === 'TimeoutError'
-          ? 'browser_navigation_timeout'
-          : 'browser_navigation_failed',
-      );
+    const page = this.page!;
+    const owner = this.ownerJobId;
+    const context = this.observationContext;
+    const report = (code: string, outcome: ObservationDiagnostic['outcome']) => {
+      if (initialForm)
+        context?.report({ at: Date.now(), stage: 'navigation', attempt: 1, code, outcome });
+    };
+    let retryCode: string | undefined;
+    for (;;) {
+      context?.signal.throwIfAborted();
+      try {
+        await page.goto(url.toString(), { waitUntil: 'domcontentloaded', timeout: 30_000 });
+        if (retryCode) report(retryCode, 'recovered');
+        return;
+      } catch (error) {
+        const timedOut = error instanceof Error && error.name === 'TimeoutError';
+        const net = error instanceof Error && error.message.match(/net::(ERR_[A-Z_]{2,55})\b/)?.[1];
+        const code = timedOut ? 'browser_navigation_timeout' : 'browser_navigation_failed';
+        const detail = initialForm && net ? 'browser_navigation_' + net.toLowerCase() : code;
+        const transient =
+          net &&
+          /^(ERR_CONNECTION_(RESET|CLOSED|TIMED_OUT|REFUSED)|ERR_NETWORK_CHANGED|ERR_TIMED_OUT|ERR_NAME_NOT_RESOLVED|ERR_EMPTY_RESPONSE)$/.test(
+            net,
+          );
+        if (!initialForm || !transient || retryCode || this.manual || page.isClosed()) {
+          report(detail, 'stopped');
+          throw new ServiceError(detail);
+        }
+        retryCode = detail;
+        report(detail, 'retrying');
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        context?.signal.throwIfAborted();
+        if (
+          this.manual ||
+          page.isClosed() ||
+          this.page !== page ||
+          this.ownerJobId !== owner ||
+          !['about:blank', 'chrome-error://chromewebdata/'].includes(page.url())
+        ) {
+          report(detail, 'stopped');
+          throw new ServiceError(detail);
+        }
+      }
     }
   }
   async observe(

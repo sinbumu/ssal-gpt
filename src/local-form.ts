@@ -4,6 +4,7 @@ import { inspectForm, type FormView } from './forms.js';
 
 type LocalState = {
   blocks: number;
+  ox?: { signature: string; value: string };
   route: (route: Route) => Promise<void>;
   fields: {
     handle: ElementHandle<HTMLInputElement | HTMLTextAreaElement>;
@@ -59,6 +60,12 @@ export async function rememberLocalFields(page: Page, view: FormView) {
   if (fresh.view.fingerprint !== view.fingerprint) throw new ServiceError('form_structure_changed');
   for (const q of view.questions) {
     const binding = fresh.bindings.get(q.id)!;
+    if (binding.custom === 'ox-choice') {
+      const pressed = page.locator('section#quiz [role=group] > button.opt[aria-pressed=true]');
+      if ((await pressed.count()) !== 1) throw new ServiceError('field_verification_failed');
+      state.ox = { signature: q.signature, value: (await pressed.innerText()).trim() };
+      continue;
+    }
     if (q.kind !== 'text' || binding.custom || binding.indices.length !== 1)
       throw new ServiceError('local_form_not_opened');
     const handle = await page
@@ -77,6 +84,18 @@ export async function rememberLocalFields(page: Page, view: FormView) {
 export async function localFormReview(page: Page) {
   const state = states.get(page);
   if (!state) throw new ServiceError('autonomy_live_page_required');
+  if (state.ox) {
+    const { view, bindings } = await inspectForm(page);
+    const mirror = view.questions.find((q) => q.signature === state.ox!.signature);
+    const index = mirror?.options.findIndex((o) => o.label === state.ox!.value);
+    const control = mirror && index !== undefined && bindings.get(mirror.id)?.indices[index];
+    if (
+      !view.dialog ||
+      typeof control !== 'number' ||
+      !(await page.locator('input,textarea,select').nth(control).isChecked())
+    )
+      throw new ServiceError('local_form_answers_changed');
+  }
   for (const field of state.fields) {
     if (
       !(await field.handle.evaluate(

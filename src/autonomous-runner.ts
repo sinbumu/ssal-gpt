@@ -150,8 +150,18 @@ export async function runAutonomous(
     )
       return;
     await browser.open();
-    if (!job.currentUrl) await browser.navigate(job.startUrl);
-    else if (browser.ownerJobId !== job.id || browser.page?.url() === 'about:blank') {
+    if (!job.currentUrl) {
+      const untouched =
+        !job.intent &&
+        !job.transmitted &&
+        !job.uncertain &&
+        !state.metrics.fields &&
+        !state.metrics.batches &&
+        !state.plan &&
+        !state.finalApproval &&
+        !job.history.some((h) => h.action === 'form_batch');
+      await browser.navigate(job.startUrl, untouched);
+    } else if (browser.ownerJobId !== job.id || browser.page?.url() === 'about:blank') {
       assertScope();
       const restored =
         (await restoreNaverDraft(store, browser, job)) ||

@@ -48,6 +48,7 @@ type Binding = {
     | 'google-select'
     | 'rank'
     | 'picker'
+    | 'ox-choice'
     | 'numbered-choice';
 };
 export const isMoaform = (page: Page) => new URL(page.url()).hostname === 'answer.moaform.com';
@@ -214,6 +215,7 @@ export async function inspectForm(page: Page) {
         | 'google-select'
         | 'rank'
         | 'picker'
+        | 'ox-choice'
         | 'numbered-choice';
     }[] = [];
     const forms = [...document.forms];
@@ -224,6 +226,61 @@ export async function inspectForm(page: Page) {
       ...document.querySelectorAll<HTMLButtonElement>('section .chk_wrap .answer > button.num'),
     ];
     const numberedControls = new Set<Element>();
+    // A visible O/X question opens a local dialog which repeats the same choice.
+    const quiz = document.querySelector('section#quiz');
+    const oxButtons = [
+      ...document.querySelectorAll<HTMLButtonElement>('section#quiz [role=group] > button.opt'),
+    ];
+    const prompt = quiz?.querySelector<HTMLElement>('p.q');
+    const hint = quiz?.querySelector<HTMLElement>('.hint-line');
+    const link = quiz?.querySelector<HTMLAnchorElement>('a[href]');
+    const modal = document.querySelector('#applyModal[role=dialog][aria-modal=true]');
+    const opener = quiz?.querySelector('button#openApply[type=button]');
+    const ox =
+      prompt &&
+      scope.shown(prompt) &&
+      prompt.innerText.trim() &&
+      modal &&
+      opener &&
+      /^정답\s*응모하기/.test(opener.textContent?.trim() || '') &&
+      !opener.closest('form') &&
+      oxButtons.length === 2 &&
+      oxButtons.every(
+        (b, i) =>
+          scope.shown(b) &&
+          !b.form &&
+          !b.disabled &&
+          b.type === 'button' &&
+          b.textContent?.trim() === 'OX'[i] &&
+          ['true', 'false'].includes(b.getAttribute('aria-pressed') || ''),
+      ) &&
+      oxButtons.filter((b) => b.getAttribute('aria-pressed') === 'true').length <= 1
+        ? {
+            label: prompt.innerText.trim(),
+            description: hint && scope.shown(hint) ? hint.innerText.trim() : '',
+            material: {
+              text: prompt.innerText.trim(),
+              imageAlts: [],
+              truncated: false,
+              links:
+                link && scope.shown(link) && /^https?:/.test(link.href)
+                  ? [{ label: link.innerText.trim(), url: link.href }]
+                  : [],
+            },
+          }
+        : undefined;
+    if (ox && !activeDialog) {
+      groups.push({
+        ...ox,
+        kind: 'radio',
+        required: true,
+        multiple: false,
+        form: -1,
+        custom: 'ox-choice',
+        indices: [0, 1],
+        options: ['O', 'X'].map((label) => ({ label, value: label })),
+      });
+    }
     const numberedSections = new Set(
       numbered.filter(helpers.visible).map((b) => b.closest('section')!),
     );
@@ -895,6 +952,20 @@ export async function inspectForm(page: Page) {
       )
         throw new Error('unsupported_microsoft_question');
     }
+    if (ox && activeDialog && activeDialog === modal) {
+      const mirror = groups.find(
+        (g) =>
+          g.kind === 'radio' &&
+          g.label === '정답 선택' &&
+          g.options.length === 2 &&
+          g.options.every((v, i) => v.label === 'OX'[i]),
+      );
+      if (!mirror) throw new Error('unsupported_choice_state');
+      Object.assign(mirror, ox, { required: true });
+      for (const group of groups) {
+        if (/^\s*\*|\[필수\]/.test(group.label)) group.required = true;
+      }
+    }
     const buttons = [
       ...document.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
         'button,input[type=submit],input[type=image],[role=button],a[onclick]',
@@ -921,15 +992,17 @@ export async function inspectForm(page: Page) {
           b.getAttribute('href')?.startsWith('#') &&
           (!!b.closest('form') || forms.length === 0),
         reveals:
-          !activeDialog &&
-          hiddenForms.length === 1 &&
-          groups.length > 0 &&
-          groups.every((g) => g.form === -1 && g.kind === 'text') &&
-          b.matches('a[role=button][href^="#"],button[type=button]') &&
-          (b.hasAttribute('data-join') ||
-            (hiddenForms[0]!.id && b.getAttribute('aria-controls') === hiddenForms[0]!.id))
-            ? scope.dialogId(hiddenForms[0]!)
-            : undefined,
+          ox && !activeDialog && b === opener && groups.length === 1
+            ? scope.dialogId(modal!)
+            : !activeDialog &&
+                hiddenForms.length === 1 &&
+                groups.length > 0 &&
+                groups.every((g) => g.form === -1 && g.kind === 'text') &&
+                b.matches('a[role=button][href^="#"],button[type=button]') &&
+                (b.hasAttribute('data-join') ||
+                  (hiddenForms[0]!.id && b.getAttribute('aria-controls') === hiddenForms[0]!.id))
+              ? scope.dialogId(hiddenForms[0]!)
+              : undefined,
         visible: helpers.visible(b),
         disabled: b.disabled,
         type: b.type,
@@ -1172,22 +1245,24 @@ export async function applyAnswers(
       return current.bindings.get(question.id)!;
     };
     if (binding.custom === 'notice') continue;
-    if (binding.custom === 'numbered-choice') {
+    if (binding.custom === 'numbered-choice' || binding.custom === 'ox-choice') {
       signal.throwIfAborted();
       const selected = question.options.findIndex((o) => o.id === answer[0]);
       if (answer.length !== 1 || selected < 0) throw new ServiceError('invalid_form_answer');
-      const choices = page.locator('section .chk_wrap .answer > button.num');
+      const choices = page.locator(
+        binding.custom === 'ox-choice'
+          ? 'section#quiz [role=group] > button.opt'
+          : 'section .chk_wrap .answer > button.num',
+      );
+      const selectedState = (b: Element) =>
+        b.matches('button.opt')
+          ? b.getAttribute('aria-pressed') === 'true'
+          : b.classList.contains('select');
       const target = choices.nth((await rebind()).indices[selected]!);
-      if (!(await target.evaluate((b) => b.classList.contains('select'))))
-        await target.click({ timeout: 3000 });
+      if (!(await target.evaluate(selectedState))) await target.click({ timeout: 3000 });
       const current = await rebind();
       for (let i = 0; i < current.indices.length; i++)
-        if (
-          (await choices
-            .nth(current.indices[i]!)
-            .evaluate((b) => b.classList.contains('select'))) !==
-          (i === selected)
-        )
+        if ((await choices.nth(current.indices[i]!).evaluate(selectedState)) !== (i === selected))
           throw new ServiceError('field_verification_failed');
       onField();
       continue;
@@ -1469,7 +1544,12 @@ export async function moaformSnapshot(page: Page) {
       });
       continue;
     }
-    if (b.custom === 'moa-radio' || b.custom === 'aria-choice' || b.custom === 'numbered-choice') {
+    if (
+      b.custom === 'moa-radio' ||
+      b.custom === 'aria-choice' ||
+      b.custom === 'ox-choice' ||
+      b.custom === 'numbered-choice'
+    ) {
       for (let i = 0; i < b.indices.length; i++)
         fields.push({
           label: q.label,
@@ -1481,17 +1561,21 @@ export async function moaformSnapshot(page: Page) {
             .locator(
               b.custom === 'aria-choice'
                 ? '[role=radio],[role=checkbox]'
-                : b.custom === 'numbered-choice'
-                  ? 'section .chk_wrap .answer > button.num'
-                  : '.js-question .select-one-and-many',
+                : b.custom === 'ox-choice'
+                  ? 'section#quiz [role=group] > button.opt'
+                  : b.custom === 'numbered-choice'
+                    ? 'section .chk_wrap .answer > button.num'
+                    : '.js-question .select-one-and-many',
             )
             .nth(b.indices[i]!)
             .evaluate((e) =>
               e.hasAttribute('aria-checked')
                 ? e.getAttribute('aria-checked') === 'true'
-                : e.matches('button.num')
-                  ? e.classList.contains('select')
-                  : e.classList.contains('clicked'),
+                : e.matches('button.opt')
+                  ? e.getAttribute('aria-pressed') === 'true'
+                  : e.matches('button.num')
+                    ? e.classList.contains('select')
+                    : e.classList.contains('clicked'),
             ),
         });
     } else {

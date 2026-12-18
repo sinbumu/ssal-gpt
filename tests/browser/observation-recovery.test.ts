@@ -225,3 +225,36 @@ test('runner skips an unstable read source and continues inside the original dec
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('untouched form retries a reset once, but ordinary navigation and policy blocks do not retry', async () => {
+  await fixture(async (browser, rows) => {
+    const url = 'https://example.org/quiz?private=secret';
+    let calls = 0;
+    await browser.context!.route(url, (route) => {
+      calls++;
+      assert.equal(route.request().method(), 'GET');
+      if (calls === 1) return route.abort('connectionreset');
+      return route.fulfill({ body: '<h1>Quiz</h1>', contentType: 'text/html' });
+    });
+    await browser.page!.goto('about:blank');
+    await browser.navigate(url, true);
+    assert.equal(calls, 2);
+    assert.deepEqual(
+      rows.map((r) => r.outcome),
+      ['retrying', 'recovered'],
+    );
+    assert.doesNotMatch(JSON.stringify(rows), /secret/);
+    await browser.context!.route(url, (r) => {
+      calls++;
+      return r.abort('blockedbyclient');
+    });
+    await assert.rejects(browser.navigate(url, true), /browser_navigation_err_blocked_by_client/);
+    assert.equal(calls, 3);
+    await browser.context!.route(url, (r) => {
+      calls++;
+      return r.abort('connectionreset');
+    });
+    await assert.rejects(browser.navigate(url), /browser_navigation_failed/);
+    assert.equal(calls, 4);
+  });
+});

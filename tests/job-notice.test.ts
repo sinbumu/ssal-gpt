@@ -187,3 +187,25 @@ test('comment read-control failure is technical while personal review and unknow
   job.tasks![0]!.draftPreparation!.failureKind = 'personal_fact';
   assert.equal(jobNotice(job)?.category, 'user');
 });
+
+test('existing form navigation failures do not point users to field validation', () => {
+  const job = {
+    status: 'failed',
+    kind: 'apply',
+    stopReason: {
+      phase: 'form_navigation',
+      code: 'browser_navigation_failed',
+      at: 1,
+      reason: 'browser_navigation_failed',
+    },
+  } as Job;
+  const notice = jobNotice(job)!;
+  assert.match(notice.title, /접속 실패/);
+  assert.equal(notice.at, 1);
+  assert.doesNotMatch(notice.nextAction, /문항/);
+  assert.match(
+    errorNotice(new ServiceError('browser_navigation_err_name_not_resolved'), 'form_navigation')
+      .reason,
+    /IP/,
+  );
+});

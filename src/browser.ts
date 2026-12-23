@@ -1,3 +1,9 @@
+import {
+  blockNavigation,
+  lastNavigationBlock,
+  publicPopupRead,
+  validationBlock,
+} from './navigation-block.js';
 import { dmReadRequest, inspectDm } from './instagram-dm.js';
 import { backgroundPage, scriptWindowFocusGuard } from './browser-background.js';
 import { statisticsMenuDestination } from './statistics-navigation.js';
@@ -257,6 +263,7 @@ export class Browser {
       engine: this.engine,
       profileKey: this.profileKey(),
       open: !!this.context,
+      lastBlock: lastNavigationBlock(this.context),
       manual: this.manual,
       profile:
         this.engine === 'connected'
@@ -422,12 +429,24 @@ export class Browser {
       },
     );
     this.context.setDefaultTimeout(6000);
-    await this.context.route('**/*', async (route) => {
+    const routingContext = this.context;
+    await routingContext.route('**/*', async (route) => {
       const url = route.request().url();
       if (/^(data:|blob:)/.test(url)) return route.continue();
       try {
+        let frame;
+        try {
+          frame = route.request().frame();
+        } catch (error) {
+          if (!this.manual || this.dmReadPage || !publicPopupRead(route, error))
+            return await blockNavigation(routingContext, route, this.dmReadPage ? 'dm' : 'unbound');
+          await validateUrl(url, this.demoOrigin);
+          if (!this.manual || this.dmReadPage || routingContext !== this.context)
+            return await blockNavigation(routingContext, route, 'unbound');
+          return await route.continue();
+        }
         if (
-          this.dmReadPage === route.request().frame().page() &&
+          this.dmReadPage === frame.page() &&
           !dmReadRequest(route.request().method(), url, route.request().postData())
         ) {
           const request = route.request(),
@@ -440,19 +459,19 @@ export class Browser {
             operation: /^[A-Za-z0-9_]{1,150}$/.test(operation) ? operation : 'unspecified',
           });
           this.dmReadDiagnostics.blocked = this.dmReadDiagnostics.blocked.slice(-20);
-          return await route.abort('blockedbyclient');
+          return await blockNavigation(routingContext, route, 'dm');
         }
         if (
-          (this.readOnlyMode || this.readOnlyPages.has(route.request().frame().page())) &&
+          (this.readOnlyMode || this.readOnlyPages.has(frame.page())) &&
           !['GET', 'HEAD', 'OPTIONS'].includes(route.request().method()) &&
           !statisticsReadRequest(
-            route.request().frame().url(),
+            frame.url(),
             route.request().method(),
             url,
             route.request().postData(),
           ) &&
           !(
-            this.dmReadPage === route.request().frame().page() &&
+            this.dmReadPage === frame.page() &&
             dmReadRequest(route.request().method(), url, route.request().postData())
           )
         ) {
@@ -460,7 +479,6 @@ export class Browser {
           // loads. Block them without discarding that public document. Visible
           // frames, popups and uncertain frame visibility still stop the read.
           if (route.request().isNavigationRequest()) {
-            const frame = route.request().frame();
             let visible = true;
             if (frame !== frame.page().mainFrame()) {
               const element = await frame.frameElement().catch(() => undefined);
@@ -471,12 +489,12 @@ export class Browser {
             }
             if (visible) this.readOnlyBlocks++;
           }
-          return await route.abort('blockedbyclient');
+          return await blockNavigation(routingContext, route, 'readonly');
         }
         await validateUrl(url, this.demoOrigin);
         await route.continue();
-      } catch {
-        await route.abort('blockedbyclient').catch(() => {});
+      } catch (error) {
+        await blockNavigation(routingContext, route, validationBlock(error)).catch(() => {});
       }
     });
     await this.context.addInitScript(scriptWindowFocusGuard);
@@ -1723,13 +1741,13 @@ export class Browser {
       try {
         if (this.readOnlyMode && !['GET', 'HEAD', 'OPTIONS'].includes(route.request().method())) {
           this.readOnlyBlocks++;
-          await route.abort('blockedbyclient');
+          await blockNavigation(selected.context(), route, 'readonly');
           return;
         }
         await validateUrl(route.request().url(), this.demoOrigin);
         await route.continue();
-      } catch {
-        await route.abort('blockedbyclient').catch(() => {});
+      } catch (error) {
+        await blockNavigation(selected.context(), route, validationBlock(error)).catch(() => {});
       }
     };
     await selected.route('**/*', this.externalRoute);

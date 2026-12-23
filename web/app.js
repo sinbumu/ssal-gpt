@@ -836,6 +836,14 @@ function render() {
       $('browser-engine').value = state.browser.engine;
       renderedBrowserEngine = state.browser.engine;
     }
+    const block = state.browser.lastBlock;
+    $('browser-block').hidden = !block;
+    $('browser-block').textContent = block
+      ? '최근 페이지 이동 차단 · ' +
+        new Date(block.at).toLocaleString('ko-KR') +
+        ' · ' +
+        block.reason
+      : '';
     $('browser-status').textContent =
       `${state.browser.profile} · ${state.browser.open ? '열림' : '닫힘'} · ${state.browser.manual ? '직접 조작' : '에이전트 실행 중'}`;
   }

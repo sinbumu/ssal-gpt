@@ -1,3 +1,4 @@
+import { blockNavigation } from './navigation-block.js';
 import type { ElementHandle, Page, Route } from 'playwright';
 import { ServiceError } from './auth.js';
 import { inspectForm, type FormView } from './forms.js';
@@ -29,12 +30,12 @@ export async function holdLocalForm(page: Page) {
         // The initial popup navigation can precede its frame/page attachment.
         // An unbound request cannot be allowed through a local-only probe.
         state.blocks++;
-        return route.abort('blockedbyclient');
+        return blockNavigation(page.context(), route, 'local');
       }
       for (let depth = 0; owner && depth < 8; depth++, owner = await owner.opener()) {
         if (owner === page) {
           state.blocks++;
-          await route.abort('blockedbyclient');
+          await blockNavigation(page.context(), route, 'local');
           return;
         }
       }

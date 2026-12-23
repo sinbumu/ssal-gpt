@@ -185,6 +185,8 @@ const userMessages: Record<string, string> = {
 };
 export function safeMessage(error: unknown): string {
   const entryMessages: Record<string, string> = {
+    browser_screenshot_timeout:
+      '화면 캡처 시간이 초과되어 중단했습니다. 캡처 재시도 중에는 클릭이나 제출을 반복하지 않습니다.',
     manual_participation_check_required:
       '수동 참여 여부가 미확인입니다. 처리 방법 선택에서 외부 참여가 없었는지 직접 확인하거나 수동으로 마무리하세요.',
     entry_management_unavailable:

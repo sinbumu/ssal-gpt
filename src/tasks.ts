@@ -66,7 +66,7 @@ export type EntryTask = TaskSpec & {
     subject?: string;
     routeRevision?: string;
   };
-  preview?: { actor: string; subject: string; observedAt: number; screenshot: string };
+  preview?: { actor: string; subject: string; observedAt: number; screenshot?: string };
   draftPreparation?: DraftPreparation;
   rejections?: TaskRejection[];
   receiptReads?: number;
@@ -320,7 +320,7 @@ export async function runTasks(
       await browser.open();
       if (canonicalUrl(browser.page!.url()) !== canonicalUrl(task.url))
         await browser.navigate(task.url);
-      const o = await browser.observe(false, [], {
+      const o = await browser.previewInstagram({
         url: task.url,
         kind: task.kind as InstagramTarget['kind'],
       });

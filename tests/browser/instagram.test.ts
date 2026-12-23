@@ -1730,3 +1730,31 @@ test('legacy approval containing instructions stops the whole phase before any e
     await f.close();
   }
 });
+
+test('Instagram DOM preview after two screenshot timeouts cannot authorize or prove a write', async () => {
+  const f = await fixture();
+  try {
+    const b = f.app.browser,
+      page = b.page!;
+    b.setManual(false);
+    await b.navigate(url);
+    let captures = 0;
+    page.screenshot = async () => {
+      captures++;
+      throw Object.assign(new Error('timeout'), { name: 'TimeoutError' });
+    };
+    const target = { url, kind: 'like' as const };
+    const preview = await b.previewInstagram(target);
+    assert.equal(captures, 2);
+    assert.equal(preview.instagram?.actor, 'fixture_user');
+    assert.equal(preview.instagram?.subject, 'fixture_host');
+    assert.equal(preview.instagram?.ready, true);
+    assert.equal(preview.screenshot, undefined);
+    assert.ok(!('controls' in preview.instagram!));
+    await assert.rejects(b.observe(false, [], target), /browser_screenshot_timeout/);
+    assert.equal(captures, 4);
+    assert.equal(f.data.likes + f.data.posts + f.data.follows, 0);
+  } finally {
+    await f.close();
+  }
+});

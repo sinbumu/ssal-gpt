@@ -627,6 +627,54 @@ export class Browser {
       }
     }
   }
+  // A DOM preview has no image, actionable references or completion evidence.
+  async previewInstagram(target: InstagramTarget): Promise<{
+    instagram?: Pick<InstagramView, 'actor' | 'subject' | 'ready' | 'reason'>;
+    screenshot?: string;
+  }> {
+    await this.open();
+    const page = this.page!;
+    const context = this.observationContext;
+    const owner = this.ownerJobId;
+    try {
+      return await this.observe(false, [], target);
+    } catch (error) {
+      if (!(error instanceof ServiceError && error.code === 'browser_screenshot_timeout'))
+        throw error;
+      const epoch = this.documentEpoch.get(page);
+      const url = page.url();
+      const check = () => {
+        context?.signal.throwIfAborted();
+        if (
+          this.manual ||
+          this.ownerJobId !== owner ||
+          this.page !== page ||
+          page.isClosed() ||
+          page.url() !== url ||
+          this.documentEpoch.get(page) !== epoch ||
+          this.observationContext !== context
+        )
+          throw new ServiceError('observation_target_changed');
+      };
+      check();
+      await this.checkAccess(page, url);
+      const { actor, subject, ready, reason } = await inspectInstagram(
+        page,
+        target,
+        observableControls,
+      );
+      check();
+      if (ready && actor && subject)
+        context?.report({
+          at: Date.now(),
+          stage: 'screenshot',
+          attempt: 1,
+          code: 'instagram_dom_preview',
+          outcome: 'recovered',
+        });
+      return { instagram: { actor, subject, ready, reason } };
+    }
+  }
   async observe(
     fullPage = false,
     secrets: string[] = [],
@@ -637,19 +685,34 @@ export class Browser {
     await this.open();
     const intendedPage = this.page;
     let lastCode = '';
+    let retriedCapture = false;
+    const owner = this.ownerJobId;
+    const manual = this.manual;
     for (let attempt = 0; attempt <= 2; attempt++) {
       context?.signal.throwIfAborted();
       const progress: { stage: ObservationDiagnostic['stage'] } = { stage: 'ready' };
       this.invalidate();
       try {
         if (!intendedPage || intendedPage.isClosed()) throw new ServiceError('browser_closed');
-        if (this.page !== intendedPage) throw new ServiceError('observation_target_changed');
-        const observation = await this.observeOnce(fullPage, secrets, instagram, progress);
+        if (
+          this.page !== intendedPage ||
+          this.ownerJobId !== owner ||
+          this.manual !== manual ||
+          context !== this.observationContext
+        )
+          throw new ServiceError('observation_target_changed');
+        const observation = await this.observeOnce(
+          fullPage,
+          secrets,
+          instagram,
+          progress,
+          retriedCapture,
+        );
         context?.signal.throwIfAborted();
         if (attempt)
           context?.report({
             at: Date.now(),
-            stage: 'finalize',
+            stage: lastCode === 'browser_screenshot_timeout' ? 'screenshot' : 'finalize',
             code: lastCode,
             attempt,
             outcome: 'recovered',
@@ -659,7 +722,11 @@ export class Browser {
         this.invalidate();
         context?.signal.throwIfAborted();
         const code = observationErrorCode(error);
-        const retry = transientObservation(code) && attempt < 2;
+        const retry =
+          attempt < 2 &&
+          (transientObservation(code) ||
+            (code === 'browser_screenshot_timeout' && !retriedCapture));
+        if (code === 'browser_screenshot_timeout') retriedCapture = true;
         context?.report({
           at: Date.now(),
           stage: progress.stage,
@@ -680,20 +747,7 @@ export class Browser {
     }
     throw new ServiceError('browser_observation_unstable');
   }
-  private async observeOnce(
-    fullPage: boolean,
-    secrets: string[],
-    instagram: InstagramTarget | undefined,
-    progress: { stage: ObservationDiagnostic['stage'] },
-  ): Promise<Observation> {
-    await this.open();
-    const page = this.page!;
-    const epoch = this.documentEpoch.get(page) || 0;
-    if (!(await page.evaluate(() => !!document.body && document.readyState !== 'loading')))
-      throw new ServiceError('observation_document_not_ready');
-    if (page.isClosed()) throw new ServiceError('browser_closed');
-    if (instagram) await waitForInstagram(page, instagram, observableControls);
-    const url = page.url();
+  private async checkAccess(page: Page, url: string) {
     if (
       /google\.[^/]+\/sorry\//i.test(url) ||
       (await page
@@ -713,6 +767,23 @@ export class Browser {
       this.invalidate();
       throw new ServiceError('needs_login_manual');
     }
+  }
+  private async observeOnce(
+    fullPage: boolean,
+    secrets: string[],
+    instagram: InstagramTarget | undefined,
+    progress: { stage: ObservationDiagnostic['stage'] },
+    retriedCapture: boolean,
+  ): Promise<Observation> {
+    await this.open();
+    const page = this.page!;
+    const epoch = this.documentEpoch.get(page) || 0;
+    if (!(await page.evaluate(() => !!document.body && document.readyState !== 'loading')))
+      throw new ServiceError('observation_document_not_ready');
+    if (page.isClosed()) throw new ServiceError('browser_closed');
+    if (instagram) await waitForInstagram(page, instagram, observableControls);
+    const url = page.url();
+    await this.checkAccess(page, url);
     for (const handle of this.handles.values()) await handle.dispose().catch(() => {});
     this.handles.clear();
     const id = randomUUID();
@@ -1032,20 +1103,26 @@ export class Browser {
     if (fullPage && (await page.evaluate(() => document.documentElement.scrollHeight)) > 12000)
       throw new ServiceError('form_page_too_large');
     progress.stage = 'screenshot';
-    const image = await page.screenshot({
-      type: 'png',
-      animations: 'disabled',
-      fullPage,
-      mask: [
-        page.locator(
-          'input:not([type=radio]):not([type=checkbox]),textarea,select,[contenteditable=true],[role=textbox],[data-private]',
-        ),
-        ...secrets
-          .filter((v) => v.length >= 2)
-          .map((value) => page.getByText(value, { exact: false })),
-      ],
-      timeout: 10_000,
-    });
+    const image = await page
+      .screenshot({
+        type: 'png',
+        animations: 'disabled',
+        fullPage,
+        mask: [
+          page.locator(
+            'input:not([type=radio]):not([type=checkbox]),textarea,select,[contenteditable=true],[role=textbox],[data-private]',
+          ),
+          ...secrets
+            .filter((v) => v.length >= 2)
+            .map((value) => page.getByText(value, { exact: false })),
+        ],
+        timeout: retriedCapture ? 30_000 : 10_000,
+      })
+      .catch((error: unknown) => {
+        if (observationErrorCode(error) === 'browser_observation_timeout')
+          throw new ServiceError('browser_screenshot_timeout', 400, { cause: error });
+        throw error;
+      });
     // Playwright temporarily adds screenshot masking styles; capture revision after cleanup.
     progress.stage = 'finalize';
     const revision = await page.evaluate(() => Number((window as any).__ssalRevision || 0));

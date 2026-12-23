@@ -191,6 +191,8 @@ export function errorNotice(error: unknown, phase: string, kind?: Job['kind']): 
     browser_observation_unstable:
       '화면 전환이 반복되어 두 번 다시 읽은 뒤에도 안정된 화면을 확보하지 못했습니다.',
     browser_observation_failed: '브라우저 화면을 읽는 중 분류되지 않은 오류가 발생했습니다.',
+    browser_screenshot_timeout:
+      '화면 캡처 시간이 초과되어 중단했습니다. 캡처 재시도 중에는 클릭이나 제출을 반복하지 않습니다.',
     browser_observation_timeout: '브라우저 화면 읽기 시간이 초과됐습니다.',
     browser_closed: '작업에 연결된 브라우저나 탭이 닫혔습니다.',
     browser_background_tab_failed:

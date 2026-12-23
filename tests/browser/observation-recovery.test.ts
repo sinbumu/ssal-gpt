@@ -258,3 +258,36 @@ test('untouched form retries a reset once, but ordinary navigation and policy bl
     assert.equal(calls, 4);
   });
 });
+
+test('screenshot timeout retries one masked read without navigation, then stops on persistent failure or takeover', async () =>
+  fixture(async (browser, rows, _c, visits) => {
+    const page = browser.page!,
+      capture = page.screenshot.bind(page);
+    const timeouts: number[] = [];
+    const timeout = Object.assign(new Error('capture failed'), { name: 'TimeoutError' });
+    page.screenshot = async (options) => {
+      assert.ok(options?.mask?.length);
+      timeouts.push(options!.timeout!);
+      if (timeouts.length === 1) throw timeout;
+      return capture(options);
+    };
+    assert.ok((await browser.observe()).image.length);
+    assert.deepEqual(timeouts, [10000, 30000]);
+    assert.deepEqual(
+      rows.map((r) => r.outcome),
+      ['retrying', 'recovered'],
+    );
+    let calls = 0;
+    page.screenshot = async () => {
+      calls++;
+      throw timeout;
+    };
+    await assert.rejects(browser.observe(), /browser_screenshot_timeout/);
+    assert.equal(calls, 2);
+    page.screenshot = async () => {
+      browser.setManual(true);
+      throw timeout;
+    };
+    await assert.rejects(browser.observe(), /observation_target_changed/);
+    assert.equal(visits.length, 1);
+  }));

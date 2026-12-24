@@ -1029,11 +1029,34 @@ $('disconnect').onclick = guard(async () => {
   );
 });
 $('load-models').onclick = guard(async () => {
-  const result = await api('/api/models', choice());
-  $('model').replaceChildren(...result.models.map((m) => new Option(m.name, m.id)));
-  if (!$('model').value) throw new Error('이 연결에서 표시할 모델을 찾지 못했습니다.');
-  await api('/api/selection', choice());
-  toast('이 계정에서 제공하는 모델 목록을 불러왔습니다.');
+  const requested = choice();
+  const result = await api('/api/models', requested);
+  const current = choice();
+  if (current.kind !== requested.kind || current.accountId !== requested.accountId) return;
+  const saved = state.selection;
+  const previous =
+    current.model ||
+    (saved?.kind === current.kind &&
+    (current.kind === 'api' || saved.accountId === current.accountId)
+      ? saved.model
+      : '');
+  const available = result.models.some((m) => m.id === previous);
+  const options = result.models.map((m) => new Option(m.name, m.id));
+  if (!available)
+    options.unshift(
+      new Option(
+        previous ? '기존 모델을 사용할 수 없습니다. 다시 선택하세요' : '모델을 선택하세요',
+        '',
+      ),
+    );
+  $('model').replaceChildren(...options);
+  $('model').value = available ? previous : '';
+  if (!result.models.length) throw new Error('이 연결에서 표시할 모델을 찾지 못했습니다.');
+  toast(
+    available
+      ? '모델 목록을 갱신하고 기존 선택을 유지했습니다.'
+      : '사용할 모델을 직접 선택해 주세요.',
+  );
 });
 $('model').onchange = guard(() => api('/api/selection', requireChoice()));
 for (const id of ['provider', 'account'])
@@ -1841,6 +1864,7 @@ function renderDmChecks() {
   $('dm-monitor-status').textContent =
     (monitor.enabled
       ? (monitor.note || '점검 대기') +
+        (monitor.provider?.model ? ' · ' + monitor.provider.model : '') +
         (monitor.nextAt ? ' · 다음 점검 ' + new Date(monitor.nextAt).toLocaleString() : '')
       : '정기 점검 꺼짐') +
     ' · 앱 실행 중 6시간마다 발표일이 지난 14일 이내의 완료 응모를 확인합니다. 발표일을 모르면 최근 완료한 DM 안내·발표 확인 건을 확인합니다.';

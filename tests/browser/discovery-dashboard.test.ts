@@ -185,3 +185,51 @@ test('dashboard and resume endpoint agree on policy 60 versus requested 80, incl
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('catalog refresh keeps the saved model, never saves the first result and requires a choice if unavailable', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ssal-catalog-')),
+    app = await createApp({ dir, port: 0, headless: true }),
+    ui = await chromium.launch();
+  app.scheduler.stop();
+  try {
+    const selected = { kind: 'api', model: 'saved' };
+    app.store.setSettings('selection', selected);
+    const page = await ui.newPage();
+    let models = ['expensive', 'saved'];
+    await page.route('**/api/models', (r) =>
+      r.fulfill({ json: { models: models.map((id) => ({ name: id, id })) } }),
+    );
+    let saves = 0;
+    page.on('request', (r) => {
+      if (r.url().endsWith('/api/selection')) saves++;
+    });
+    await page.goto(app.origin);
+    await page.locator('#model option[value=saved]').waitFor({ state: 'attached' });
+    const load = async () => {
+      await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith('/api/models')),
+        page.click('#load-models'),
+      ]);
+    };
+    await load();
+    await page.locator('#model option[value=expensive]').waitFor({ state: 'attached' });
+    assert.equal(await page.inputValue('#model'), 'saved');
+    models = ['expensive'];
+    await load();
+    await page.waitForFunction(
+      () => document.querySelector('select#model')?.querySelector('option')?.value === '',
+    );
+    assert.equal(await page.inputValue('#model'), '');
+    assert.equal(saves, 0);
+    assert.deepEqual(app.store.settings('selection', null), selected);
+    await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/api/selection')),
+      page.selectOption('#model', 'expensive'),
+    ]);
+    assert.equal(saves, 1);
+  } finally {
+    await ui.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

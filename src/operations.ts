@@ -18,6 +18,7 @@ export const ProviderSchema = z.object({
   model: z.string().min(1).max(150),
 });
 export const OperationsSchema = z.object({
+  closeIdleBrowser: z.boolean().default(false),
   queueEnabled: z.boolean().default(false),
   dailyCalls: z.number().int().min(1).max(10000).default(200),
   dailyTokens: z.number().int().min(1).max(100000000).default(3000000),
@@ -267,20 +268,8 @@ export class Scheduler {
       const config = operations(this.store);
       if (!config.queueEnabled) return;
       const all = schedules(this.store);
-      let pending = this.store
-        .jobs()
-        .filter(
-          (j) =>
-            !j.archivedAt &&
-            [
-              'queued',
-              'running',
-              'needs_user',
-              'approval',
-              'paused',
-              'submission_unknown',
-            ].includes(j.status),
-        ).length;
+      const before = JSON.stringify(all);
+      let pending = this.store.schedulerJobs().length;
       for (const s of all) {
         if (!s.enabled || s.nextAt > now || !inWindow(s, now)) continue;
         if (
@@ -301,7 +290,7 @@ export class Scheduler {
           pending >= config.maxPending ||
           (s.runsToday || 0) >= s.maxRunsPerDay ||
           this.store
-            .jobs()
+            .schedulerJobs()
             .some((j) => j.scheduleId === s.id && ['queued', 'running'].includes(j.status))
         ) {
           s.note = reason
@@ -357,7 +346,7 @@ export class Scheduler {
           throw e;
         }
       }
-      this.store.setSettings('schedules', all);
+      if (JSON.stringify(all) !== before) this.store.setSettings('schedules', all);
       const selected = this.store.settings<Job['provider'] | null>('selection', null);
       if (selected && !budgetReason(this.store, selected, now)) {
         for (const o of outcomes(this.store)) {
@@ -375,7 +364,7 @@ export class Scheduler {
       }
       if (this.runner.isBusy() || this.blocked()) return;
       const job = this.store
-        .jobs()
+        .schedulerJobs()
         .reverse()
         .find(
           (j) =>

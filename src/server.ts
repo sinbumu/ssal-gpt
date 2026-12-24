@@ -1,3 +1,4 @@
+import { DashboardVersions, dashboardPage } from './dashboard.js';
 import {
   entryBatch,
   entryBatchCandidate,
@@ -176,6 +177,7 @@ export async function createApp(options: {
   const storage = new StorageManager(store);
   const telegram = new TelegramNotifications(store, options.telegramRequest);
   const auth = new Auth(options.dir);
+  const dashboard = new DashboardVersions();
   const csrf = randomBytes(32).toString('base64url');
   let origin = '';
   let browser: Browser;
@@ -304,6 +306,35 @@ export async function createApp(options: {
       }
     }
     if (method === 'GET' && url.pathname === '/api/state') {
+      const pageHeader = request.headers['x-ssal-history-page'];
+      const paged = typeof pageHeader === 'string' && /^\d{1,9}$/.test(pageHeader);
+      const base =
+        typeof request.headers['x-ssal-version'] === 'string'
+          ? request.headers['x-ssal-version']
+          : undefined;
+      const version = paged
+        ? dashboard.version(store, [
+            csrf,
+            pageHeader,
+            auth.publicInfo(),
+            telegram.publicInfo(),
+            browser.info(),
+            runner.activeId,
+            runner.isBusy(),
+            verifyingReceiptId,
+            dayKey(),
+          ])
+        : undefined;
+      if (version) {
+        response.setHeader('X-Ssal-Version', version);
+        if (version === base) {
+          response.writeHead(204);
+          response.end();
+          return;
+        }
+      }
+      const allJobs = store.jobs();
+      const page = paged ? dashboardPage(allJobs, Number(pageHeader)) : undefined;
       const batchCandidates: ReturnType<typeof entryBatchCandidate>[] = [];
       const events = store.events().map((event) => {
         const assessment = evaluateCandidate(store, event, Date.now(), browser.profileKey());
@@ -325,10 +356,11 @@ export async function createApp(options: {
       });
       const plan = entryBatchPlan(store, browser.profileKey(), batchCandidates);
 
-      return send(response, 200, {
+      const snapshot = {
         csrf,
+        historyPage: page?.historyPage,
         auth: auth.publicInfo(),
-        jobs: store.jobs().map((job) => ({
+        jobs: (page?.jobs ?? allJobs).map((job) => ({
           ...job,
           notice: jobNotice(job, verifyingReceiptId),
           progress: jobProgress(job, verifyingReceiptId),
@@ -401,7 +433,7 @@ export async function createApp(options: {
         entryBatchPlan: { key: plan.key, ids: plan.items.map((i) => i.eventId) },
         completedEntries: store.completedEntries(),
         outcomes: publicOutcomes(store),
-        resultCheckPlan: resultCheckPlan(store),
+        resultCheckPlan: resultCheckPlan(store, Date.now(), allJobs),
         dmCheckPlan: dmCheckPlan(store).map((row) => ({
           ...row,
           replyAttempt: replyAttempt(store, row.eventId),
@@ -416,8 +448,7 @@ export async function createApp(options: {
         selectionPolicy: selection(store),
         selectionPresets: SELECTION_PRESETS,
         connections: connectionSummary(store, browser.profileKey()),
-        sourceExclusions: store
-          .jobs()
+        sourceExclusions: allJobs
           .flatMap((j) =>
             (j.discovery?.rejected || []).map((r) => ({ ...r, jobId: j.id, at: j.updatedAt })),
           )
@@ -429,7 +460,11 @@ export async function createApp(options: {
         browser: browser.info(),
         activeId: runner.activeId,
         selection: store.settings('selection', null),
-      });
+      };
+      if (!version) return send(response, 200, snapshot);
+      const change = dashboard.changes(version, base, snapshot);
+      if (!change.full) response.setHeader('X-Ssal-Partial', '1');
+      return send(response, 200, change.value);
     }
     if (method === 'POST' && url.pathname === '/api/attachments/proof') {
       return send(
@@ -1585,6 +1620,31 @@ export async function createApp(options: {
   scheduler = new Scheduler(store, runner, () => manualNavigation);
   recoverResultBatch(store);
   scheduler.start();
+  let checkingIdle = false;
+  const closeIdle = async () => {
+    if (checkingIdle || runner.isBusy() || manualNavigation || !operations(store).closeIdleBrowser)
+      return;
+    checkingIdle = true;
+    try {
+      if (
+        !(await browser.mayCloseIdle()) ||
+        runner.isBusy() ||
+        manualNavigation ||
+        !operations(store).closeIdleBrowser
+      )
+        return;
+      manualNavigation = true;
+      try {
+        await browser.close();
+      } finally {
+        manualNavigation = false;
+      }
+    } finally {
+      checkingIdle = false;
+    }
+  };
+  const idleTimer = setInterval(() => void closeIdle().catch(() => {}), 60_000);
+  idleTimer.unref();
   telegram.dashboardPort = address.port;
   telegram.start();
   storage.start(() => runner.isBusy() || manualNavigation);
@@ -1599,6 +1659,7 @@ export async function createApp(options: {
     storage,
     telegram,
     async close() {
+      clearInterval(idleTimer);
       await telegram.close();
       storage.stop();
       scheduler.stop();

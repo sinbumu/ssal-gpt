@@ -286,6 +286,9 @@ export class Store {
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS usage (id TEXT PRIMARY KEY, day TEXT NOT NULL, job_id TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, estimated_usd REAL, state TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS jobs_by_status ON jobs(json_extract(data,'$.status'));
+      CREATE INDEX IF NOT EXISTS usage_by_job ON usage(job_id);
+      CREATE INDEX IF NOT EXISTS usage_by_day ON usage(day);
       CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, entry_key TEXT UNIQUE NOT NULL, campaign_key TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS submissions (event_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, state TEXT NOT NULL, evidence TEXT);
       CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, job_id TEXT NOT NULL, at TEXT NOT NULL, message TEXT NOT NULL);
@@ -301,6 +304,17 @@ export class Store {
         this.saveJob(job);
       }
     }
+  }
+  schedulerJobs(): Job[] {
+    return this.db
+      .prepare(
+        `SELECT data FROM jobs WHERE json_extract(data,'$.status')
+      IN ('queued','running','needs_user','approval','paused','submission_unknown')
+      AND json_extract(data,'$.archivedAt') IS NULL
+      ORDER BY rowid DESC`,
+      )
+      .all()
+      .map((r) => JSON.parse(r.data as string));
   }
   jobs(): Job[] {
     return this.db

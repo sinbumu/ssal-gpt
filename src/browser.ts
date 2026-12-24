@@ -158,6 +158,7 @@ export class Browser {
   private opening?: Promise<void>;
   private evidence: string;
   private manual = true;
+  private idleCandidate?: { page: Page; at: number; epoch: number | undefined };
   private jobPages = new Map<string, Page>();
   private attached = new WeakSet<Page>();
   private documentEpoch = new WeakMap<Page, number>();
@@ -238,6 +239,13 @@ export class Browser {
     // dashboard open/connect actions may bring the selected page forward.
   }
   releaseCompletedJob(id: string) {
+    const completed = this.jobPage(id);
+    if (completed && completed === this.page && this.engine !== 'connected')
+      this.idleCandidate = {
+        page: completed,
+        at: Date.now(),
+        epoch: this.documentEpoch.get(completed),
+      };
     this.jobPages.delete(id);
     if (this.ownerJobId === id) this.ownerJobId = undefined;
   }
@@ -245,7 +253,37 @@ export class Browser {
     const page = this.ownerJobId === id ? this.page : this.jobPages.get(id);
     return page && !page.isClosed() ? page : undefined;
   }
+  async mayCloseIdle(now = Date.now()) {
+    const candidate = this.idleCandidate;
+    if (!candidate || now - candidate.at < 30 * 60_000) return false;
+    const { page, epoch } = candidate;
+    const eligible = () =>
+      this.idleCandidate === candidate &&
+      this.manual &&
+      !this.ownerJobId &&
+      !this.jobPages.size &&
+      this.engine !== 'connected' &&
+      this.context?.pages().length === 1 &&
+      page === this.page &&
+      !page.isClosed() &&
+      this.documentEpoch.get(page) === epoch;
+    if (!eligible() || page.frames().length !== 1) return false;
+    const safe = await page
+      .evaluate(
+        (since) =>
+          !document.hasFocus() &&
+          typeof (window as any).__ssalActivity === 'number' &&
+          (window as any).__ssalActivity < since &&
+          !document.querySelector(
+            'form,input:not([type=hidden]),textarea,select,[contenteditable=true],[role=textbox],iframe,dialog[open]',
+          ),
+        candidate.at,
+      )
+      .catch(() => false);
+    return safe && eligible();
+  }
   setManual(manual: boolean) {
+    this.idleCandidate = undefined;
     this.manual = manual;
   }
   setReadOnlyMode(readOnly: boolean) {
@@ -499,6 +537,15 @@ export class Browser {
     });
     await this.context.addInitScript(scriptWindowFocusGuard);
     await this.context.addInitScript(() => {
+      (window as any).__ssalActivity = Date.now();
+      for (const type of ['keydown', 'pointerdown', 'input', 'wheel', 'focus'])
+        window.addEventListener(
+          type,
+          (e) => {
+            if (e.isTrusted) (window as any).__ssalActivity = Date.now();
+          },
+          { capture: true, passive: true },
+        );
       (window as any).__ssalRevision = 0;
       new MutationObserver((mutations) => {
         // Hidden timers / rotating form tokens do not change the observed controls.
@@ -1741,6 +1788,7 @@ export class Browser {
     return rebound;
   }
   async close() {
+    this.idleCandidate = undefined;
     if (this.external) {
       if (this.externalPage && this.externalRoute)
         await this.externalPage.unroute('**/*', this.externalRoute).catch(() => {});

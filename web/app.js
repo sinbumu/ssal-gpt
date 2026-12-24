@@ -17,6 +17,10 @@ const statuses = {
 };
 let state;
 let refreshStarted = 0;
+let historyPage = 0;
+let stateVersion;
+let pollTimer;
+let pollSequence = 0;
 let refreshApplied = 0;
 let initial = true;
 let rendered = '';
@@ -892,6 +896,14 @@ function render() {
         )
         .join('')
     : '<p class="hint">확인함에서 재사용을 선택한 답변이 여기에 표시됩니다.</p>';
+  const history = state.historyPage;
+  $('history-pages').hidden = !history || history.pages < 2;
+  if (history) {
+    $('history-range').textContent =
+      String(history.page + 1) + ' / ' + history.pages + '쪽 · 전체 ' + history.total + '건';
+    $('history-prev').disabled = history.page === 0;
+    $('history-next').disabled = history.page + 1 >= history.pages;
+  }
   const contentKey = JSON.stringify({
     events: state.events,
     entryBatch: state.entryBatch,
@@ -951,20 +963,37 @@ function render() {
   updateActiveJobVisibility();
   restoreInboxEdits();
 }
-async function refresh() {
+async function refresh(conditional = false) {
   const sequence = ++refreshStarted;
   try {
-    const snapshot = await api('/api/state');
+    const headers = { 'X-Ssal-History-Page': String(historyPage) };
+    const prior = stateVersion;
+    if (conditional === true && prior) headers['X-Ssal-Version'] = prior;
+    const response = await fetch('/api/state', { headers });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    if (response.status === 204) {
+      if (sequence < refreshApplied) return;
+      refreshApplied = sequence;
+      return;
+    }
+    const snapshot = await response.json();
     if (sequence < refreshApplied) return;
+    const partial = response.headers.get('X-Ssal-Partial') === '1';
+    if (partial && prior !== stateVersion) return refresh();
     refreshApplied = sequence;
-    state = snapshot;
+    stateVersion = response.headers.get('X-Ssal-Version');
+    state = partial ? { ...state, ...snapshot } : snapshot;
+    historyPage = state.historyPage?.page ?? 0;
+    if (partial && !Object.keys(snapshot).length) return;
   } catch (error) {
     if (sequence < refreshApplied) return;
     throw new Error(`서버 상태를 불러오지 못했습니다. ${error.message}`);
   }
   try {
     render();
+    if (conditional !== true) schedulePoll();
   } catch (error) {
+    stateVersion = undefined;
     throw new Error(`대시보드를 표시하지 못했습니다. ${error.message}`);
   }
 }
@@ -1436,13 +1465,41 @@ const handleAction = guard(async (event) => {
 document.addEventListener('click', (event) => {
   if (event.target.closest('[data-apply],[data-action]')) void handleAction(event);
 });
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  if (document.hidden) return;
+  const active =
+    state?.busy ||
+    state?.jobs.some(
+      (j) =>
+        !j.archivedAt &&
+        (['running', 'queued', 'approval'].includes(j.status) ||
+          (j.status === 'needs_user' && Date.now() - Date.parse(j.updatedAt) < 60000)),
+    );
+  pollTimer = setTimeout(poll, active || !state ? 2000 : 15000);
+}
 async function poll() {
+  if (document.hidden && state) return;
+  const current = ++pollSequence;
   try {
-    await refresh();
+    await refresh(true);
   } catch (error) {
     toast(error.message, true);
+  } finally {
+    if (current === pollSequence) schedulePoll();
   }
-  setTimeout(poll, 2000);
+}
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(pollTimer);
+  if (!document.hidden) void poll();
+});
+for (const [id, step] of [
+  ['history-prev', -1],
+  ['history-next', 1],
+]) {
+  $(id).onclick = guard(async () => {
+    historyPage = Math.max(0, historyPage + step);
+  });
 }
 void poll();
 
@@ -1566,6 +1623,7 @@ function renderOperations() {
     const form = $('operations-form');
     for (const key of [
       'queueEnabled',
+      'closeIdleBrowser',
       'dailyCalls',
       'dailyTokens',
       'dailyEstimatedUsd',
@@ -1606,6 +1664,7 @@ $('operations-form').onsubmit = guard(async () => {
   }
   await api('/api/operations', {
     queueEnabled: f.has('queueEnabled'),
+    closeIdleBrowser: f.has('closeIdleBrowser'),
     dailyCalls: Number(f.get('dailyCalls')),
     dailyTokens: Number(f.get('dailyTokens')),
     maxPending: Number(f.get('maxPending')),
@@ -2673,18 +2732,21 @@ for (const eventName of ['pointerdown', 'keydown', 'input'])
     activityJob = target.dataset.activityJob || target.dataset.inbox || target.dataset.job;
     lastActivity = Date.now();
   });
-setInterval(() => {
+let wasActive = false;
+function reportActivity() {
   if (!state || !activityJob) return;
+  const active = !document.hidden && document.hasFocus() && Date.now() - lastActivity < 30000;
+  if (!active && !wasActive) return;
+  wasActive = active;
   void api('/api/activity', {
     jobId: activityJob,
     sessionId: activitySession,
     sequence: ++activitySequence,
-    active:
-      document.visibilityState === 'visible' &&
-      document.hasFocus() &&
-      Date.now() - lastActivity < 30000,
+    active,
   }).catch(() => {});
-}, 5000);
+}
+document.addEventListener('visibilitychange', reportActivity);
+setInterval(reportActivity, 5000);
 
 document.addEventListener('click', (event) => {
   const button = event.target.closest('[data-revoke-permission]');

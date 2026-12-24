@@ -29,9 +29,8 @@ export type ResultBatch = {
 export const resultBatch = (store: Store) =>
   store.settings<ResultBatch | null>('resultBatch', null);
 
-export function resultCheckPlan(store: Store, now = Date.now()) {
+export function resultCheckPlan(store: Store, now = Date.now(), jobs = store.jobs()) {
   const saved = outcomes(store),
-    jobs = store.jobs(),
     today = dayKey(now);
   return store.completedEntries().map((e) => {
     const o = saved.find((x) => x.eventId === e.eventId);

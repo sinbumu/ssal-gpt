@@ -291,3 +291,24 @@ test('screenshot timeout retries one masked read without navigation, then stops 
     await assert.rejects(browser.observe(), /observation_target_changed/);
     assert.equal(visits.length, 1);
   }));
+
+test('idle close eligibility requires one untouched completed dedicated page without forms', async () =>
+  fixture(async (b) => {
+    const p = b.page!;
+    await b.selectJob('demo');
+    b.setManual(true);
+    const later = Date.now() + 31 * 60_000;
+    assert.equal(await b.mayCloseIdle(later), false);
+    await p.evaluate("Object.defineProperty(document, 'hasFocus', {value:()=>false}); void 0");
+    await p.waitForTimeout(10);
+    b.releaseCompletedJob('demo');
+    assert.equal(await b.mayCloseIdle(), false);
+    assert.equal(await b.mayCloseIdle(later), true);
+    await p.evaluate(() => document.body.append(document.createElement('textarea')));
+    assert.equal(await b.mayCloseIdle(later), false);
+    await p.evaluate(() => document.querySelector('textarea')!.remove());
+    await p.keyboard.press('ArrowDown');
+    assert.equal(await b.mayCloseIdle(later), false);
+    b.setManual(true);
+    assert.equal(await b.mayCloseIdle(later), false);
+  }));

@@ -337,7 +337,9 @@ test('an older poll arriving after completion cannot restore an obsolete review 
     await page.route(
       '**/api/state',
       async (route) => {
-        const saved = await route.fetch();
+        // Force a complete old snapshot, not the new unchanged (204) response.
+        const saved = await route.fetch({ headers: { 'x-ssal-version': 'force-snapshot' } });
+        assert.equal(saved.status(), 200);
         captured.resolve();
         await release.promise;
         await route.fulfill({
@@ -366,6 +368,87 @@ test('an older poll arriving after completion cannot restore an obsolete review 
     assert.equal(await page.locator('#pending-count').textContent(), '0');
   } finally {
     release.resolve();
+    await ui.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('history pages keep open approvals, reuse unchanged state and send only changed sections', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ssal-pages-'));
+  const app = await createApp({ dir, port: 0, headless: true });
+  app.scheduler.stop();
+  const ui = await chromium.launch();
+  try {
+    const active = waitingJob(app);
+    const oldest = waitingJob(app, 'completed');
+    for (let i = 0; i < 20; i++) waitingJob(app, 'stopped');
+    const read = (version = '') =>
+      fetch(app.origin + '/api/state', {
+        headers: { 'X-Ssal-History-Page': '0', 'X-Ssal-Version': version },
+      });
+    const first = await read(),
+      tag = first.headers.get('x-ssal-version')!;
+    assert.ok(tag);
+    const data = await first.json();
+    assert.equal(data.jobs.length, 21);
+    assert.equal(data.historyPage.pages, 2);
+    assert.ok(data.jobs.some((j: Job) => j.id === active.id));
+    const next = await read(tag);
+    // A time bucket boundary may invalidate the validator.
+    const stableTag = next.headers.get('x-ssal-version')!;
+    assert.equal((await read(stableTag)).status, 204);
+    active.note = '수정된 안내';
+    app.store.saveJob(active);
+    const response = await read(stableTag);
+    assert.equal(response.headers.get('x-ssal-partial'), '1');
+    const delta = await response.json();
+    assert.equal(delta.events, undefined);
+    assert.equal(delta.jobs.find((j: Job) => j.id === active.id).note, active.note);
+    const page = await ui.newPage();
+    await page.goto(app.origin);
+    await page.locator('#runs > details > summary').click();
+    await page.locator('#history-next').click();
+    await page.locator('#job-' + oldest.id).waitFor({ state: 'attached' });
+    assert.equal(await page.locator('#jobs article.job').count(), 1);
+    assert.equal(await page.locator('#active-jobs #job-' + active.id).count(), 1);
+    await page.locator('#history-prev').click();
+    await page.locator('#job-' + oldest.id).waitFor({ state: 'detached' });
+    assert.equal(await page.locator('#jobs article.job').count(), 20);
+  } finally {
+    await ui.close();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a hidden dashboard suspends polling and refreshes immediately when shown', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ssal-hidden-'));
+  const app = await createApp({ dir, port: 0, headless: true });
+  app.scheduler.stop();
+  const ui = await chromium.launch();
+  try {
+    const job = waitingJob(app);
+    const page = await ui.newPage();
+    let reads = 0;
+    page.on('request', (r) => {
+      if (r.url() === app.origin + '/api/state') reads++;
+    });
+    await page.goto(app.origin);
+    await page.locator('#job-' + job.id).waitFor({ state: 'attached' });
+    await page.evaluate(
+      "Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))",
+    );
+    const before = reads;
+    await app.runner.pause(job.id, true);
+    await page.waitForTimeout(2250);
+    assert.equal(reads, before);
+    await page.evaluate(
+      "delete document.hidden;document.dispatchEvent(new Event('visibilitychange'))",
+    );
+    await page.locator('#jobs #job-' + job.id).waitFor({ state: 'attached', timeout: 5000 });
+    assert.ok(reads > before);
+  } finally {
     await ui.close();
     await app.close();
     rmSync(dir, { recursive: true, force: true });

@@ -150,3 +150,89 @@ test('background tab creation fails without opening a foreground fallback or los
   assert.equal(app.browser.page, original);
   assert.equal(app.browser.ownerJobId, 'saved-job');
 });
+
+test('idle sweep closes only confirmed spare tabs and preserves the POST form across a new job', async (t) => {
+  const app = await fixture(t);
+  const b = app.browser;
+  const waiting = b.page!;
+  await waiting.setContent('<form method="post"><input></form>');
+  await waiting.locator('input').fill('pending answer');
+  b.ownerJobId = 'waiting';
+  await b.selectJob('done');
+  const done = b.page!;
+  await done.goto(app.origin + '/demo/event');
+  await done.waitForTimeout(20);
+  b.ownerJobId = 'done';
+  b.releaseCompletedJob('done');
+  const later = Date.now() + 120_000;
+  await b.cleanupCompletedTabs();
+  await b.cleanupCompletedTabs(later, () => true);
+  b.setManual(false);
+  await b.cleanupCompletedTabs(later);
+  assert.equal(done.isClosed(), false);
+  b.setManual(true);
+  await b.cleanupCompletedTabs(later);
+  assert.equal(done.isClosed(), true);
+  await b.selectJob('next');
+  assert.notEqual(b.page, waiting);
+  await b.selectJob('waiting');
+  assert.equal(b.page, waiting);
+  assert.equal(await waiting.locator('input').inputValue(), 'pending answer');
+  assert.equal(b.jobPage('next')?.isClosed(), false);
+});
+
+test('idle sweep spares reused, interacted, navigated, manual and unconfirmed tabs', async (t) => {
+  const app = await fixture(t);
+  const b = app.browser;
+  b.ownerJobId = 'pending';
+  for (const id of ['edited', 'navigated', 'unconfirmed', '__manual__', 'reused']) {
+    await b.selectJob('pending');
+    await b.selectJob(id);
+    const page = b.page!;
+    await page.goto(app.origin + '/demo/event');
+    await page.waitForTimeout(20);
+    b.ownerJobId = id;
+    if (id !== 'unconfirmed') b.releaseCompletedJob(id);
+    if (id === 'edited') await page.keyboard.press('ArrowDown');
+    if (id === 'navigated') await page.reload();
+    if (id === 'reused') {
+      await b.selectJob('new');
+      assert.equal(b.page, page);
+    }
+  }
+  await b.cleanupCompletedTabs(Date.now() + 120_000);
+  assert.equal(b.context!.pages().length, 6);
+  assert.ok(b.jobPage('unconfirmed'));
+  assert.ok(b.jobPage('new'));
+});
+
+test('job selection waits for a result tab already closing, without reusing the pending tab', async (t) => {
+  const app = await fixture(t);
+  const b = app.browser;
+  const waiting = b.page!;
+  b.ownerJobId = 'waiting';
+  await b.selectJob('finished');
+  const done = b.page!;
+  await done.goto(app.origin + '/demo/event');
+  await done.waitForTimeout(20);
+  b.ownerJobId = 'finished';
+  b.releaseCompletedJob('finished');
+  const closing = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const close = done.close.bind(done);
+  done.close = async () => {
+    closing.resolve();
+    await resume.promise;
+    await close();
+  };
+  const sweep = b.cleanupCompletedTabs(Date.now() + 120_000);
+  await Promise.race([closing.promise, sweep.then(() => assert.fail('expected a close'))]);
+  const selecting = b.selectJob('new');
+  await new Promise((resolve) => setImmediate(resolve));
+  resume.resolve();
+  await Promise.all([sweep, selecting]);
+  assert.equal(done.isClosed(), true);
+  assert.equal(b.jobPage('waiting'), waiting);
+  assert.notEqual(b.page, waiting);
+  assert.equal(b.jobPage('new')?.isClosed(), false);
+});

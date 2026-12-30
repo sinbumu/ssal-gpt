@@ -159,6 +159,9 @@ export class Browser {
   private evidence: string;
   private manual = true;
   private idleCandidate?: { page: Page; at: number; epoch: number | undefined };
+  private closingTab?: Promise<void>;
+  private managedTabs = new WeakSet<Page>();
+  private completedTabs = new Map<Page, { at: number; epoch: number | undefined }>();
   private jobPages = new Map<string, Page>();
   private attached = new WeakSet<Page>();
   private documentEpoch = new WeakMap<Page, number>();
@@ -188,6 +191,7 @@ export class Browser {
     this.evidence = privateDirectory(join(dir, 'evidence'));
   }
   async open() {
+    if (this.closingTab) await this.closingTab;
     if (this.engine === 'connected' && !this.context)
       throw new ServiceError('browser_reconnect_required');
     if (this.context) {
@@ -209,6 +213,8 @@ export class Browser {
     const page =
       this.context!.pages().find((p) => !p.isClosed()) || (await this.context!.newPage());
     if (this.page !== page) this.attach(page);
+    // Falling back to a preserved POST form must not make it a free tab.
+    this.ownerJobId = [...this.jobPages].find(([, saved]) => saved === page)?.[0];
   }
   async selectJob(id: string) {
     await this.open();
@@ -221,11 +227,17 @@ export class Browser {
     if (saved && !saved.isClosed()) {
       this.attach(saved);
       this.ownerJobId = id;
-    } else if (this.ownerJobId && this.ownerJobId !== id) {
+    } else if (
+      (this.ownerJobId && this.ownerJobId !== id) ||
+      (this.engine !== 'connected' &&
+        [...this.jobPages].some(([key, page]) => key !== id && page === this.page))
+    ) {
       const original = this.page!;
       const owner = this.ownerJobId;
       try {
-        this.attach(await backgroundPage(this.context!, original));
+        const created = await backgroundPage(this.context!, original);
+        this.managedTabs.add(created);
+        this.attach(created);
         this.ownerJobId = undefined;
       } catch (error) {
         if (!original.isClosed()) this.attach(original);
@@ -233,6 +245,8 @@ export class Browser {
         throw error;
       }
     }
+    this.completedTabs.delete(this.page!);
+    if (id === '__manual__') this.managedTabs.delete(this.page!);
     this.jobPages.set(id, this.page!);
     this.invalidate();
     // Automatic job switches must not request foreground focus. Explicit
@@ -240,14 +254,70 @@ export class Browser {
   }
   releaseCompletedJob(id: string) {
     const completed = this.jobPage(id);
-    if (completed && completed === this.page && this.engine !== 'connected')
+    if (completed && completed === this.page && this.engine !== 'connected') {
       this.idleCandidate = {
         page: completed,
         at: Date.now(),
         epoch: this.documentEpoch.get(completed),
       };
+      if (
+        id !== '__manual__' &&
+        this.managedTabs.has(completed) &&
+        this.jobPages.get(id) === completed
+      )
+        this.completedTabs.set(completed, this.idleCandidate);
+    }
     this.jobPages.delete(id);
     if (this.ownerJobId === id) this.ownerJobId = undefined;
+  }
+  // Only the runner's confirmed completion path can nominate a tab. Do not
+  // infer ownership from URLs, browser tab order, or historical job records.
+  async cleanupCompletedTabs(now = Date.now(), busy = () => false) {
+    for (const [page, candidate] of this.completedTabs) {
+      if (busy() || !this.manual || this.engine === 'connected') return;
+      if (now - candidate.at < 60_000) continue;
+      const eligible = () =>
+        this.completedTabs.get(page) === candidate &&
+        this.context === page.context() &&
+        !page.isClosed() &&
+        this.documentEpoch.get(page) === candidate.epoch &&
+        !(this.page === page && this.ownerJobId) &&
+        ![...this.jobPages.values()].includes(page);
+      if (!eligible()) {
+        this.completedTabs.delete(page);
+        continue;
+      }
+      // Keep one tab so closing a result cannot terminate the persistent profile.
+      if (this.context!.pages().length <= 1) return;
+      const frames = page.frames();
+      const untouched = await Promise.all(
+        frames.map((frame) =>
+          frame
+            .evaluate(
+              (since) =>
+                typeof (window as any).__ssalActivity === 'number' &&
+                (window as any).__ssalActivity < since &&
+                !document.querySelector('dialog[open]'),
+              candidate.at,
+            )
+            .catch(() => false),
+        ),
+      );
+      if (busy() || !this.manual) return;
+      if (!eligible()) continue;
+      this.completedTabs.delete(page);
+      if (
+        untouched.every(Boolean) &&
+        page.frames().every((frame) => frames.includes(frame)) &&
+        this.context!.pages().length > 1
+      ) {
+        // A job starting during close must wait for the page-close event
+        // before resolving its anchor or restoring a pending job.
+        this.closingTab = page.close().catch(() => {});
+        await this.closingTab;
+        this.closingTab = undefined;
+      }
+    }
   }
   jobPage(id: string) {
     const page = this.ownerJobId === id ? this.page : this.jobPages.get(id);
@@ -584,6 +654,7 @@ export class Browser {
     this.context.on('page', (page) => this.attach(page));
     this.page = this.context.pages()[0] || (await this.context.newPage());
     this.attach(this.page);
+    if (this.page.url() === 'about:blank') this.managedTabs.add(this.page);
     await this.page.evaluate(scriptWindowFocusGuard);
     const context = this.context;
     this.context.on('close', () => {
@@ -615,6 +686,9 @@ export class Browser {
     });
     page.on('download', (download) => void download.cancel().catch(() => {}));
     page.on('close', () => {
+      this.completedTabs.delete(page);
+      if (this.idleCandidate?.page === page) this.idleCandidate = undefined;
+      for (const [id, saved] of this.jobPages) if (saved === page) this.jobPages.delete(id);
       if (this.page === page) {
         this.page = undefined;
         this.ownerJobId = undefined;
@@ -1803,6 +1877,7 @@ export class Browser {
     this.page = undefined;
     this.ownerJobId = undefined;
     this.jobPages.clear();
+    this.completedTabs.clear();
     this.invalidate();
   }
 

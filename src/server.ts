@@ -1622,11 +1622,12 @@ export async function createApp(options: {
   scheduler.start();
   let checkingIdle = false;
   const closeIdle = async () => {
-    if (checkingIdle || runner.isBusy() || manualNavigation || !operations(store).closeIdleBrowser)
-      return;
+    if (checkingIdle || runner.isBusy() || manualNavigation) return;
     checkingIdle = true;
     try {
+      await browser.cleanupCompletedTabs(Date.now(), () => runner.isBusy() || manualNavigation);
       if (
+        !operations(store).closeIdleBrowser ||
         !(await browser.mayCloseIdle()) ||
         runner.isBusy() ||
         manualNavigation ||

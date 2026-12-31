@@ -209,3 +209,13 @@ test('existing form navigation failures do not point users to field validation',
     /IP/,
   );
 });
+
+test('unexpected failures expose only safe location and exception category', () => {
+  const error = new TypeError('private-token');
+  error.stack =
+    'TypeError: private-token\n    at x (/Users/private/ssal-gpt/dist/browser.js:30:41)';
+  const notice = errorNotice(error, 'action:freshness', 'discover');
+  assert.equal(notice.exceptionType, 'TypeError');
+  assert.equal(notice.location, 'browser.js:30:41');
+  assert.doesNotMatch(JSON.stringify(notice), /private|Users|token/);
+});

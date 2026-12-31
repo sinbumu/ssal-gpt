@@ -18,6 +18,8 @@ export type JobNotice = {
   nextAction: string;
   code?: string;
   phase?: string;
+  exceptionType?: string;
+  location?: string;
   at?: number;
 };
 
@@ -45,6 +47,38 @@ export function observationErrorCode(error: unknown): string {
 }
 export const transientObservation = (code: string) =>
   ['observation_navigation_changed', 'observation_document_not_ready'].includes(code);
+
+// Only stable runtime categories and first-party source coordinates leave memory.
+function exceptionDetails(error: unknown) {
+  const exceptionType =
+    error instanceof TypeError
+      ? 'TypeError'
+      : error instanceof RangeError
+        ? 'RangeError'
+        : error instanceof ReferenceError
+          ? 'ReferenceError'
+          : error instanceof SyntaxError
+            ? 'SyntaxError'
+            : error instanceof Error
+              ? error.name === 'TimeoutError'
+                ? 'TimeoutError'
+                : 'Error'
+              : 'Unknown';
+  const frame =
+    error instanceof Error && typeof error.stack === 'string'
+      ? error.stack
+          .split('\n')
+          .slice(1)
+          .find(
+            (line) =>
+              /^\s+at /.test(line) &&
+              /\/(?:src|dist)\/[a-z-]+\.[jt]s:\d+:\d+\)?$/.test(line) &&
+              line.includes('/ssal-gpt/'),
+          )
+      : undefined;
+  const location = frame?.match(/([a-z-]+\.[jt]s:\d+:\d+)\)?$/)?.[1];
+  return { exceptionType, location };
+}
 
 export function errorNotice(error: unknown, phase: string, kind?: Job['kind']): JobNotice {
   const code =
@@ -198,7 +232,10 @@ export function errorNotice(error: unknown, phase: string, kind?: Job['kind']): 
     browser_background_tab_failed:
       '배경 탭을 만들지 못했습니다. 창을 강제로 앞으로 열지 않고 중단했습니다. 기존 응모 화면은 보존합니다.',
     observation_target_changed: '관찰 중 작업 대상 탭이 바뀌어 기존 화면을 사용하지 않았습니다.',
-    unclassified_error: '분류되지 않은 기술 오류로 작업을 중단했습니다.',
+    unclassified_error:
+      phase === 'action:freshness'
+        ? '동작 실행 전 화면 유효성 검사에서 예외가 발생했습니다.'
+        : '예상하지 못한 예외로 작업을 중단했습니다. 원인 기록에서 예외 종류와 발생 단계를 확인하세요.',
     ambiguous_form_questions:
       '서로 다른 문항을 구별하지 못해 입력 전에 멈췄습니다. 문항 인식의 기술 오류입니다.',
     ambiguous_form_options: '선택지의 연결을 명확히 구별하지 못해 입력을 중단했습니다.',
@@ -226,6 +263,7 @@ export function errorNotice(error: unknown, phase: string, kind?: Job['kind']): 
       : user
         ? '사용자 확인 필요'
         : '기술 오류 · 작업 중단',
+    ...(code === 'unclassified_error' ? exceptionDetails(error) : {}),
     reason: messages[code] || safeMessage(error),
     nextAction: normal
       ? '중단 조건과 남은 한도를 확인하세요. 이 기록을 보관하거나 다른 후보를 선택할 수 있습니다.'

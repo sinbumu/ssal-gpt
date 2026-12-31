@@ -1601,7 +1601,20 @@ export class Browser {
       Date.now() - o.capturedAt > 180_000
     )
       throw new ServiceError('stale_observation');
-    const revision = await this.page.evaluate(() => Number((window as any).__ssalRevision || 0));
+    // Search constructs a new URL locally. It never reads or acts on the old DOM.
+    if (action === 'search') return o;
+    const page = this.page;
+    const revision = await page
+      .evaluate(() => Number((window as any).__ssalRevision || 0))
+      .catch((error) => {
+        const code = observationErrorCode(error);
+        if (transientObservation(code))
+          throw new ServiceError('stale_observation', 409, { cause: error });
+        if (code === 'browser_closed') throw new ServiceError(code);
+        throw error;
+      });
+    if (page !== this.page || this.latest !== o || page.isClosed() || page.url() !== o.url)
+      throw new ServiceError('stale_observation');
     // Reading or opening an explicitly validated URL does not use a DOM target.
     // Decorative animations must not prevent obtaining the next observation.
     // Clicks/inputs/evidence still require the exact revision. Tab, URL and age

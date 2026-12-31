@@ -16,6 +16,8 @@ export type DiscoveryState = {
   frontier: DiscoveryLink[];
   rejected: { url: string; reason: string; host?: string; basis?: 'observed_conditions' }[];
   blockedEngines: Engine[];
+  challengePages?: string[];
+  challengeHosts?: string[];
   lastProgressStep: number;
   switches: number;
   switchLimit?: number;
@@ -90,9 +92,69 @@ export function noteSearch(job: Job, engine: Engine, query: string) {
   s.needsFreshSearch = false;
   s.rejectedSinceSearch = 0;
 }
+// A temporary security interstitial is not an event condition. Never share
+// these exclusions with other jobs or infer them from a model's reasons.
+export function noteChallenge(job: Job, url: string, title: string, text: string) {
+  if (challengeHost(job, url)) return true;
+  if (!(
+    /보안 확인 수행 중|checking your browser|verifying you are human/i.test(text) &&
+    /cloudflare|ray id/i.test(text + ' ' + title)
+  ))
+    return false;
+  return recordChallengePage(job, url);
+}
+
+export function challengeHost(job: Job, url: string) {
+  return (
+    discoveryState(job).challengeHosts?.includes(new URL(url).hostname.replace(/^www\./, '')) ??
+    false
+  );
+}
+
+export function recordChallengePage(job: Job, url: string) {
+  if (challengeHost(job, url)) return true;
+  const host = new URL(url).hostname.replace(/^www\./, '');
+  const s = discoveryState(job);
+  const pages = (s.challengePages ??= []);
+  const key = discoveryPageKey(url);
+  if (!pages.includes(key)) pages.push(key);
+  if (pages.filter((p) => new URL(p).hostname.replace(/^www\./, '') === host).length < 2)
+    return false;
+  (s.challengeHosts ??= []).push(host);
+  const engine = searchLocation(url)?.engine;
+  if (engine && !s.blockedEngines.includes(engine)) s.blockedEngines.push(engine);
+  return true;
+}
+
+export function challengeAlternative(job: Job) {
+  const reason =
+    '여러 주소에서 보안 확인이 반복되어 이번 탐색에서 해당 사이트를 제외하고 다른 출처로 전환합니다.';
+  const link = eligibleFrontier(job).find(
+    (v) => directForm(v.url) || /instagram[.]com\/(?:[\w.]+\/)?(?:p|reel)\//.test(v.url),
+  );
+  if (link) return { url: link.url, reason };
+  const query = discoveryQuery(job.goal);
+  const preferred = job.searchEngine || 'naver';
+  for (const engine of [preferred, preferred === 'naver' ? 'google' : 'naver'] as const) {
+    if (
+      !guardDiscoverySearch(job, {
+        action: 'search',
+        text: query,
+        searchEngine: engine,
+        observationId: '',
+        reason,
+      })
+    )
+      return { url: searchUrl(query, engine), engine, query, reason };
+  }
+  const other = eligibleFrontier(job)[0];
+  if (other) return { url: other.url, reason };
+}
+
 export function excludedSource(job: Job, raw: string) {
   const s = discoveryState(job);
   if (discoveryHistory(job)?.urlReason(raw)) return true;
+  if (challengeHost(job, raw)) return true;
   const aliases = new Set([discoveryPageKey(raw)]);
   // Follow observed redirect aliases in either direction; cycles stay bounded.
   for (let i = 0; i <= (s.redirects?.length || 0); i++) {
@@ -551,6 +613,7 @@ export function discoveryContext(job: Job) {
       : undefined,
     preferredEngine: job.searchEngine || 'naver',
     blockedEngines: s.blockedEngines,
+    challengeHosts: s.challengeHosts,
     recentSearches: s.searches.slice(-8),
     rejectedSources: s.rejected.slice(-12),
     freshLinks: eligibleFrontier(job).slice(0, 16),

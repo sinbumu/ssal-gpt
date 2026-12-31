@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   discoveryState,
+  noteChallenge,
+  recordChallengePage,
   discoverySwitchLimit,
   guardDiscoverySearch,
   nextDiscoveryRoute,
@@ -212,4 +214,16 @@ test('stalled reading and failed navigation counters survive resume but do not b
     stalledDiscoveryRead(resumed, o, { ...navigate, url: 'https://example.org/new-event' }),
     undefined,
   );
+});
+
+test('challenge exclusion needs distinct pages and ignores ordinary event text', () => {
+  const j = job();
+  const text = 'Cloudflare 보안 확인 수행 중';
+  assert.equal(noteChallenge(j, 'https://example.org/a', '', text), false);
+  assert.equal(noteChallenge(j, 'https://example.org/a#hash', '', text), false);
+  assert.equal(noteChallenge(j, 'https://example.org/b', '', '보안 확인 수행 중'), false);
+  assert.equal(excludedSource(j, 'https://example.org/c'), false);
+  assert.equal(recordChallengePage(j, 'https://example.org/b'), true);
+  assert.equal(excludedSource(j, 'https://example.org/c'), true);
+  assert.equal(excludedSource(j, 'https://other.example.org/a'), false);
 });

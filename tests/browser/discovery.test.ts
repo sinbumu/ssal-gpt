@@ -1220,3 +1220,102 @@ test('an unseen redirect to a submitted event leaves before a model call on it; 
     assert.ok(!visits.includes(wrapper) && !visits.includes(past));
     assert.equal(app.store.job(second.id)!.status, 'completed');
   }));
+
+test('a search never evaluates the old document but still rejects a mismatched observation', async () =>
+  fixture(async (app, visits) => {
+    const j = job(app.origin + '/demo/list');
+    const b = app.browser;
+    let calls = 0;
+    const runner = new Runner(
+      app.store,
+      b,
+      model(() => {
+        if (++calls === 1) {
+          const p = b.page!,
+            evaluate = p.evaluate.bind(p);
+          p.evaluate = (async (fn: any, arg: any) => {
+            if (String(fn).includes('__ssalRevision') && p.url() === j.startUrl)
+              throw new Error('Execution context was destroyed');
+            return evaluate(fn, arg);
+          }) as typeof p.evaluate;
+          return { action: 'search', text: '새 검색' };
+        }
+        return { action: 'done' };
+      }),
+      app.origin,
+    );
+    app.store.saveJob(j);
+    runner.start(j.id);
+    await runner.finished();
+    assert.equal(app.store.job(j.id)?.status, 'completed');
+    assert.equal(visits[1], searchUrl('새 검색'));
+    await assert.rejects(b.assertFresh('old', 'search'), /stale_observation/);
+  }));
+
+test('document replacement during the freshness check cancels the click and observes again', async () =>
+  fixture(async (app, visits) => {
+    const j = job(app.origin + '/demo/list');
+    let calls = 0;
+    const runner = new Runner(
+      app.store,
+      app.browser,
+      model((ctx) => {
+        if (++calls === 1) {
+          const p = app.browser.page!,
+            evaluate = p.evaluate.bind(p);
+          p.evaluate = (async () => {
+            p.evaluate = evaluate;
+            return evaluate(async () => {
+              location.reload();
+              await new Promise((r) => setTimeout(r, 500));
+              return 0;
+            });
+          }) as typeof p.evaluate;
+          return { action: 'click', ref: ctx.observation.elements.find((e: any) => e.href)?.ref };
+        }
+        return { action: 'done' };
+      }),
+      app.origin,
+    );
+    app.store.saveJob(j);
+    runner.start(j.id);
+    await runner.finished();
+    const saved = app.store.job(j.id)!;
+    assert.equal(saved.status, 'completed', saved.note);
+    assert.equal(saved.steps, 2);
+    assert.ok(saved.history.some((h) => h.action === 'stale_observation'));
+    assert.ok(!visits.some((url) => url.endsWith('/event')));
+  }));
+
+test('resume skips repeated challenge hosts using distinct saved pages without reopening them', async () =>
+  fixture(async (app, visits) => {
+    const j = job('https://directory.example/list');
+    j.currentUrl = 'https://directory.example/b';
+    j.sourceEvidence = ['a', 'b', 'b'].map((id) => ({
+      id,
+      url: 'https://directory.example/' + id,
+      title: '잠시만 기다리십시오',
+      text: '보안 확인 수행 중 Cloudflare Ray ID',
+      screenshot: 'fixture',
+      observedAt: Date.now(),
+    }));
+    j.steps = 3;
+    const runner = new Runner(
+      app.store,
+      app.browser,
+      model(() => ({ action: 'done' })),
+      app.origin,
+    );
+    app.store.saveJob(j);
+    runner.start(j.id);
+    await runner.finished();
+    const saved = app.store.job(j.id)!;
+    assert.equal(saved.status, 'completed', saved.note);
+    assert.equal(saved.steps, 4);
+    assert.equal(saved.maxSteps, 10);
+    assert.equal(saved.discovery?.switches, 1);
+    assert.ok(excludedSource(saved, 'https://directory.example/c'));
+    assert.ok(!excludedSource(job(j.startUrl), j.currentUrl));
+    assert.equal(visits.length, 1);
+    assert.match(visits[0]!, /^https:\/\/search.naver.com/);
+  }));

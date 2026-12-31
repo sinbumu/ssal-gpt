@@ -30,6 +30,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import {
   discoveryContext,
+  noteChallenge,
+  recordChallengePage,
+  challengeHost,
+  challengeAlternative,
   discoveryState,
   excludedSource,
   guardDiscoverySearch,
@@ -479,7 +483,10 @@ export class Runner {
             ? '화면 전환 중 읽기 실패가 반복됐습니다. 이 탐색에서만 제외하고 다른 출처를 확인합니다.'
             : '로그인 또는 추가 인증이 필요한 출처입니다. 인증을 우회하지 않고 제외합니다.',
         );
-        const route = nextDiscoveryRoute(job, undefined, engine);
+        const route =
+          error.code === 'verification_required_manual' && recordChallengePage(job, url)
+            ? challengeAlternative(job)
+            : nextDiscoveryRoute(job, undefined, engine);
         await this.recoverDiscovery(job, route, signal);
         return this.snapshot(job, signal);
       } else throw error;
@@ -488,6 +495,10 @@ export class Runner {
       const redirected = history?.urlReason(o.url);
       if (redirected) {
         await this.skipKnownEntry(job, o.url, redirected, signal, true);
+        return this.snapshot(job, signal);
+      }
+      if (noteChallenge(job, o.url, o.title, o.text)) {
+        await this.redirectDiscovery(job, challengeAlternative(job), signal);
         return this.snapshot(job, signal);
       }
       observeDiscovery(job, o);
@@ -643,6 +654,7 @@ export class Runner {
         entryHistory = new DiscoveryEntryHistory(this.store, job, pastJobs);
         reuseDiscoveryRejections(job, pastJobs);
         reuseUnenteredCandidates(this.store, job);
+        for (const e of job.sourceEvidence || []) noteChallenge(job, e.url, e.title, e.text);
       }
       await this.browser.open();
       signal.throwIfAborted();
@@ -663,6 +675,8 @@ export class Runner {
         if (step.action === 'type' && step.text) job.approvedTexts.push(step.text);
         executionPhase = 'action';
         await this.execute(job, step, o, signal);
+      } else if (entryHistory && challengeHost(job, initialUrl)) {
+        await this.redirectDiscovery(job, challengeAlternative(job), signal);
       } else if (initialExclusion) {
         await this.skipKnownEntry(job, initialUrl, initialExclusion, signal, true);
       } else if (
@@ -880,7 +894,7 @@ export class Runner {
         trace?.proposed(step);
         job.note = step.reason;
         this.store.saveJob(job);
-        executionPhase = 'action';
+        executionPhase = 'action:freshness';
         try {
           // Discovery links are opened as validated URLs, never by executing a
           // possibly changed DOM target or its click handler (see execute).
@@ -901,6 +915,8 @@ export class Runner {
         } catch (error) {
           if (error instanceof ServiceError && error.code === 'stale_observation') {
             trace?.finish('rejected', 'stale_observation');
+            if (error.cause && job.kind === 'discover')
+              this.store.note(job.id, '화면 검사 중 문서가 교체되어 실행 전 재관찰합니다.');
             job.history.push({
               action: 'stale_observation',
               reason: `실행하지 않음: ${step.action}. 판단 중 화면이 변경되었습니다. 다시 관찰하고 다른 읽기 경로를 선택하세요.`,
@@ -943,6 +959,7 @@ export class Runner {
           }
           throw error;
         }
+        executionPhase = 'action';
         staleFailures = 0;
         trace?.finish('accepted', 'read_plan');
         if (step.memory !== undefined) job.memory = step.memory;
@@ -1285,6 +1302,22 @@ export class Runner {
               job.history.push({
                 action: 'read_refused',
                 reason: '읽기 제어가 변경되어 실행하지 않았습니다. 새 화면에서 다시 선택합니다.',
+                url: o.url,
+              });
+              this.store.saveJob(job);
+              continue;
+            }
+            if (
+              job.kind === 'discover' &&
+              !signal.aborted &&
+              error instanceof ServiceError &&
+              error.code === 'stale_observation' &&
+              error.cause &&
+              rejectedReads++ < 5
+            ) {
+              job.history.push({
+                action: 'stale_observation',
+                reason: '실행 직전 문서가 교체되어 동작을 취소하고 다시 관찰합니다.',
                 url: o.url,
               });
               this.store.saveJob(job);

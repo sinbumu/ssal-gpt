@@ -8,6 +8,23 @@ export function expiredLinkReason(raw: string, now = Date.now()) {
     /(?:접수|응모|참여|이벤트)\s*(?:가|는)?\s*(?:종료|마감)(?:되었습니다|됐습니다)/.test(text)
   )
     return '링크에 접수 종료가 명시되었습니다.';
+  // Never assume an ambiguous "6시" is 06:00. Keep the closing minute.
+  const clock = text.match(
+    /(?:오늘|금일)\s*(오전|오후)?\s*(\d{1,2})(?:시(?:\s*(\d{1,2})분)?|:(\d{2}))\s*마감/,
+  );
+  if (clock && text.split('마감').length === 2 && !/해외|현지|UTC|GMT|PST|EST/i.test(text)) {
+    let hour = Number(clock[2]);
+    const minute = Number(clock[3] || clock[4] || 0);
+    if (clock[1] && hour >= 1 && hour <= 12) hour = (hour % 12) + (clock[1] === '오후' ? 12 : 0);
+    else if (clock[1] || (hour > 0 && hour <= 12)) return;
+    const local = new Date(now + 9 * 3600000);
+    if (
+      hour < 24 &&
+      minute < 60 &&
+      local.getUTCHours() * 60 + local.getUTCMinutes() > hour * 60 + minute
+    )
+      return '오늘 접수 마감 시각이 지난 링크입니다 (한국 시간).';
+  }
   const dates = [
     ...text.matchAll(
       /(?<!\d)(?:(20\d{2})\s*[년./-]\s*)?(\d{1,2})\s*[월./-]\s*(\d{1,2})(?!\d)\s*(?:일|\.)?(?:\s*\([월화수목금토일]\))?/g,

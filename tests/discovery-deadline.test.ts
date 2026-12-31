@@ -54,3 +54,19 @@ test('auto and model-selected routes both skip expired form rows and chat invite
   assert.equal(nextDiscoverySource(j)?.url, next);
   assert.equal(discoveryState(j).filteredLinks?.length, 2);
 });
+
+test('today with an explicit local cutoff excludes only elapsed times', () => {
+  const now = Date.parse('2026-12-31T18:01:00+09:00');
+  for (const label of ['오늘 18시 마감', '금일 오후 6시 마감', '오늘 17:30 마감'])
+    assert.ok(expiredLinkReason(label, now));
+  for (const label of [
+    '오늘 18:01 마감',
+    '오늘 18:30 마감',
+    '오늘 6시 마감',
+    '오늘 18시 마감 연장',
+    '오늘 18시 마감 UTC',
+    '오늘 마감',
+    '오늘 17시 마감 내일 18시 마감',
+  ])
+    assert.equal(expiredLinkReason(label, now), undefined, label);
+});

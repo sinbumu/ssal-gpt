@@ -21,6 +21,7 @@ export function compactDiscoveryContext<
       url: o.url,
       title: o.title,
       text: o.text,
+      documentCoverage: o.documentCoverage,
       width: o.width,
       height: o.height,
       hasResponseFields: o.hasResponseFields,

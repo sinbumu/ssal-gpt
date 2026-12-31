@@ -1,3 +1,4 @@
+import { expiredLinkReason } from './discovery-deadline.js';
 import type { Observation } from './browser.js';
 import type { Step } from './model.js';
 import { canonicalUrl, type Job } from './store.js';
@@ -285,8 +286,26 @@ function preferredForm(job: Pick<Job, 'goal'>) {
   return first ? (/구글|google/i.test(first) ? 'google' : 'naver') : 'web';
 }
 
-export function unrelatedDiscoveryLink(job: Job, link: Pick<DiscoveryLink, 'url' | 'label'>) {
+export function unrelatedDiscoveryLink(
+  job: Job,
+  link: Pick<DiscoveryLink, 'url' | 'label' | 'context'>,
+) {
+  const cached = job.discovery?.filteredLinks?.find((v) => !v.entryHistory && v.url === link.url);
+  if (cached && !link.label && !link.context) return cached.reason;
+  const expired = expiredLinkReason(
+    link.context?.includes(link.label) ? link.context : link.label + ' ' + (link.context || ''),
+  );
+  if (expired) return expired;
   if (directForm(link.url)) return;
+  if (
+    /^(?:open[.]kakao[.]com|discord[.]gg|chat[.]whatsapp[.]com)$/.test(
+      new URL(link.url).hostname,
+    ) ||
+    /(?:공지방|오픈채팅방|알림방)\s*(?:입장|들어가기|참여하기)|(?:뉴스레터|소식지)\s*구독하기/.test(
+      link.label,
+    )
+  )
+    return '개별 이벤트 원문이 아닌 채팅방 초대·구독 안내입니다.';
   const u = new URL(link.url);
   const path = u.pathname;
   if (
@@ -427,12 +446,16 @@ export function observeDiscovery(job: Job, o: Observation) {
     }
     if (
       !e.href ||
-      !readableLink(e.href, e.label + ' ' + (e.context || ''), o.url) ||
+      !/^https?:\/\//.test(e.href) ||
       s.visited.includes(discoveryPageKey(e.href)) ||
       excludedSource(job, e.href)
     )
       continue;
-    const irrelevant = unrelatedDiscoveryLink(job, { url: e.href, label: e.label });
+    const irrelevant = unrelatedDiscoveryLink(job, {
+      url: e.href,
+      label: e.label,
+      context: e.context,
+    });
     if (irrelevant) {
       s.filteredLinks ??= [];
       if (!s.filteredLinks.some((v) => discoveryPageKey(v.url) === discoveryPageKey(e.href!)))
@@ -440,6 +463,7 @@ export function observeDiscovery(job: Job, o: Observation) {
       s.filteredLinks = s.filteredLinks.slice(-40);
       continue;
     }
+    if (!readableLink(e.href, e.label + ' ' + (e.context || ''), o.url)) continue;
     if (!s.frontier.some((v) => discoveryPageKey(v.url) === discoveryPageKey(e.href!))) {
       s.frontier.push({
         url: e.href,
@@ -499,7 +523,8 @@ export function selectedDiscoveryLink(job: Job, o: Observation, url?: string) {
   const link =
     o.elements.find((e) => e.href === url) ||
     discoveryState(job).frontier.find((e) => e.url === url);
-  if (unrelatedDiscoveryLink(job, { url, label: link?.label || '' })) return;
+  if (unrelatedDiscoveryLink(job, { url, label: link?.label || '', context: link?.context }))
+    return;
   // A visited list is still an observed destination after leaving the frontier.
   if (job.visitedUrls?.includes(url)) return url;
   return link && readableLink(url, link.label + ' ' + (link.context || ''), o.url)

@@ -93,6 +93,7 @@ export type Observation = {
   capturedAt: number;
   revision: number;
   hasResponseFields?: boolean;
+  documentCoverage?: 'complete' | 'partial';
   googleConfirmation?: GoogleConfirmationView;
   instagram?: InstagramView;
 };
@@ -800,6 +801,7 @@ export class Browser {
     fullPage = false,
     secrets: string[] = [],
     instagram?: InstagramTarget,
+    discovery = false,
   ): Promise<Observation> {
     const context = this.observationContext;
     context?.signal.throwIfAborted();
@@ -828,6 +830,7 @@ export class Browser {
           instagram,
           progress,
           retriedCapture,
+          discovery,
         );
         context?.signal.throwIfAborted();
         if (attempt)
@@ -895,6 +898,7 @@ export class Browser {
     instagram: InstagramTarget | undefined,
     progress: { stage: ObservationDiagnostic['stage'] },
     retriedCapture: boolean,
+    discovery: boolean,
   ): Promise<Observation> {
     await this.open();
     const page = this.page!;
@@ -1076,16 +1080,27 @@ export class Browser {
             label: label.slice(0, 240),
             // A directory row's rendered type (e.g. survey vs comment) helps
             // rank its link. Never collect response controls or entire tables.
-            context:
-              el instanceof HTMLAnchorElement &&
-              el.closest('tr')?.querySelector('a[href]') === el &&
-              !el
-                .closest('tr')!
-                .querySelector(
-                  'input,textarea,select,[contenteditable=true],[data-private],[aria-hidden=true]',
+            context: (() => {
+              if (!(el instanceof HTMLAnchorElement)) return;
+              const row = el.closest<HTMLElement>('tr,li,article,[role=listitem]');
+              if (
+                !row ||
+                row.querySelector('a[href]') !== el ||
+                (row.tagName !== 'TR' && row.querySelectorAll('a[href]').length !== 1) ||
+                row.querySelector(
+                  'input,textarea,select,[contenteditable],[data-private],[aria-hidden=true],[role=textbox]',
                 )
-                ? (el.closest('tr') as HTMLElement).innerText.replace(/\s+/g, ' ').slice(0, 300)
-                : undefined,
+              )
+                return;
+              const text = row.innerText.replace(/\s+/g, ' ').trim();
+              if (row.tagName === 'TR') return text.slice(0, 300);
+              if (
+                text.length <= 300 &&
+                text !== label.trim() &&
+                /마감|종료|까지|응모기간|접수기간/.test(text)
+              )
+                return text;
+            })(),
             href: el instanceof HTMLAnchorElement ? el.href : undefined,
             navigationOnly,
             mediaNavigation,
@@ -1186,37 +1201,83 @@ export class Browser {
     );
     for (const frame of frames) elements.push({ ref: `frame${elements.length + 1}`, ...frame });
     progress.stage = 'text';
-    let text = await page.evaluate((fullPage) => {
-      if (!document.body) return null;
-      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      const lines: string[] = [];
-      while (walker.nextNode()) {
-        const node = walker.currentNode;
-        const parent = node.parentElement;
-        if (
-          !parent ||
-          parent.closest('script,style,textarea,input,[hidden],[aria-hidden="true"],[data-private]')
-        )
-          continue;
-        const value = node.textContent?.trim();
-        if (!value) continue;
-        const range = document.createRange();
-        range.selectNodeContents(node);
-        const visible = [...range.getClientRects()].some(
-          (b) =>
-            b.width > 0 &&
-            b.height > 0 &&
-            (fullPage || (b.bottom > 0 && b.top < innerHeight)) &&
-            b.right > 0 &&
-            b.left < innerWidth,
-        );
-        const style = getComputedStyle(parent);
-        if (visible && style.visibility !== 'hidden' && style.display !== 'none') lines.push(value);
-      }
-      return lines.join('\n').slice(0, 18000);
-    }, fullPage);
-    if (text === null) throw new ServiceError('observation_document_not_ready');
-    text = maskPrivateText(text, secrets);
+    const rendered = await page.evaluate(
+      ({ fullPage, discovery }) => {
+        if (!document.body) return null;
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        const lines: string[] = [];
+        const batch =
+          discovery &&
+          !fullPage &&
+          document.documentElement.scrollHeight > innerHeight &&
+          !/(^|\.)(instagram|facebook|youtube|googlemail)\.com$/.test(location.hostname) &&
+          !/^\/(direct|login|account|inbox|messages)(\/|$)/.test(location.pathname) &&
+          !!document.querySelector(
+            'form:not([role=search]) [type=radio],form textarea,[role=radio],[role=checkbox],input[type=checkbox],article,fieldset,[role=radiogroup],main [role=listitem],form [type=tel]',
+          );
+        const all: string[] = [];
+        let size = 0;
+        while (walker.nextNode()) {
+          const node = walker.currentNode;
+          const parent = node.parentElement;
+          if (
+            !parent ||
+            parent.closest(
+              'script,style,textarea,input,[hidden],[aria-hidden="true"],[data-private]',
+            )
+          )
+            continue;
+          if (
+            discovery &&
+            parent.closest(
+              'select,option,[contenteditable],[role=textbox],[role=searchbox],[role=combobox],[role=dialog],noscript,template',
+            )
+          )
+            continue;
+          const value = node.textContent?.trim();
+          if (!value) continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const boxes = [...range.getClientRects()];
+          const visible = boxes.some(
+            (b) =>
+              b.width > 0 &&
+              b.height > 0 &&
+              (fullPage || (b.bottom > 0 && b.top < innerHeight)) &&
+              b.right > 0 &&
+              b.left < innerWidth,
+          );
+          const style = getComputedStyle(parent);
+          if (style.visibility === 'hidden' || style.display === 'none') continue;
+          if (
+            discovery &&
+            !parent.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+          )
+            continue;
+          if (visible) lines.push(value);
+          if (
+            batch &&
+            boxes.some((b) => b.width > 0 && b.height > 0 && b.right > 0 && b.left < innerWidth)
+          ) {
+            size += value.length + 1;
+            if (size <= 12000) all.push(value);
+          }
+        }
+        const viewport = lines.join('\n').slice(0, 18000);
+        if (!batch) return { text: viewport };
+        if (size <= 12000) return { text: all.join('\n'), documentCoverage: 'complete' as const };
+        // Retain viewport evidence on every scroll, even when the entire document
+        // exceeds the budget. Never splice disconnected quotes together.
+        const start = all.join('\n').slice(0, 4000);
+        return {
+          text: start && !viewport.includes(start) ? start + '\n[… ]\n' + viewport : viewport,
+          documentCoverage: 'partial' as const,
+        };
+      },
+      { fullPage, discovery },
+    );
+    if (!rendered) throw new ServiceError('observation_document_not_ready');
+    const text = maskPrivateText(rendered.text, secrets);
     for (const element of elements) {
       element.label = maskPrivateText(element.label, secrets);
       if (element.context) element.context = maskPrivateText(element.context, secrets);
@@ -1284,6 +1345,7 @@ export class Browser {
       ...viewport,
       revision,
       hasResponseFields,
+      documentCoverage: rendered.documentCoverage,
       googleConfirmation,
       instagram: social ? { ...social, controls: socialRefs } : undefined,
       fingerprint,

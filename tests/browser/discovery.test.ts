@@ -1319,3 +1319,56 @@ test('resume skips repeated challenge hosts using distinct saved pages without r
     assert.equal(visits.length, 1);
     assert.match(visits[0]!, /^https:\/\/search.naver.com/);
   }));
+
+test('discovery reads a long form once without exposing private controls or adding offscreen click targets', async () =>
+  fixture(async (app) => {
+    const b = app.browser;
+    await b.navigate(app.origin + '/demo/event');
+    const p = b.page!;
+    await p.setContent(`<article><h1>공식 설문</h1><form><div style="height:2500px"></div>
+<label><input type=radio name=a>이용 경험 없음</label>
+<input value="privateValue"><textarea>privateValue</textarea><div contenteditable>privateValue</div>
+<div data-private>privateValue</div><p hidden>privateValue</p><p style="opacity:0">privateValue</p>
+<p>storedSecret</p><p>경품 커피 30명</p><button>제출하기</button></form></article>`);
+    assert.doesNotMatch((await b.observe()).text, /경품/);
+    const o = await b.observe(false, ['storedSecret'], undefined, true);
+    assert.equal(o.documentCoverage, 'complete');
+    assert.match(o.text, /이용 경험 없음/);
+    assert.match(o.text, /경품 커피 30명/);
+    assert.doesNotMatch(o.text, /privateValue|storedSecret/);
+    assert.ok(!o.elements.some((e) => e.label === '제출하기'));
+    assert.equal(await p.evaluate(() => scrollY), 0);
+    await p.evaluate(() =>
+      document.querySelector('h1')!.after(document.createTextNode('x'.repeat(15000))),
+    );
+    assert.equal((await b.observe(false, [], undefined, true)).documentCoverage, 'partial');
+  }));
+
+test('discovery discards a model-selected past event before navigation and proceeds to a valid source', async () =>
+  fixture(async (app, visits) => {
+    const list = app.origin + '/demo/expired-list',
+      old = app.origin + '/demo/expired',
+      next = app.origin + '/demo/event';
+    await app.browser.context!.route(list, (r) =>
+      r.fulfill({
+        contentType: 'text/html; charset=utf-8',
+        body: `<li><a href="${old}">이벤트 참여하기</a> 마감 2020년 12월 21일</li><a href="${next}">다음 퀴즈 이벤트</a>`,
+      }),
+    );
+    const j = job(list);
+    const runner = new Runner(
+      app.store,
+      app.browser,
+      model((ctx) => {
+        if (ctx.observation.url !== list) return { action: 'done' };
+        assert.ok(!ctx.observation.elements.some((e: any) => e.href === old));
+        return { action: 'navigate', url: old };
+      }),
+      app.origin,
+    );
+    app.store.saveJob(j);
+    runner.start(j.id);
+    await runner.finished();
+    assert.equal(app.store.job(j.id)!.status, 'completed');
+    assert.deepEqual(visits, [next]);
+  }));
